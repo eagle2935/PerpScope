@@ -8,7 +8,7 @@ values(1001,'00000000-0000-0000-0000-000000000001','BTCUSDT','LONG',85,'["moment
 insert into public.market_analysis(scan_id,symbol,timeframe_data,orderbook_imbalance,spread_bps,
  open_interest_change_pct,taker_buy_sell_ratio,trend_alignment,data_quality,signal_score)
 values('00000000-0000-0000-0000-000000000001','BTCUSDT',
- '{"15m":{"atr14":10,"close":1000}}',0.2,1.0,0.3,1.2,'BULLISH','ok',80);
+ '{"15m":{"atr14":10,"close":1000}}',0.2,10.0,0.0,0.8,'BULLISH','ok',80);
 insert into public.market_snapshots(scan_id,symbol,quote_volume,funding_rate,open_interest,long_short_ratio,price_change_pct)
 values('00000000-0000-0000-0000-000000000001','BTCUSDT',100000,0.001,200,1.1,2);
 insert into public.paper_trades(id,source_candidate_id,scan_id,symbol,side,score,entry_price,stop_loss,
