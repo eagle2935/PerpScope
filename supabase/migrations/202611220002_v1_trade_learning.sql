@@ -59,7 +59,7 @@ create or replace function private.capture_v1_trade_learning()
 returns trigger
 language plpgsql
 security definer
-set search_path = pg_catalog, public, private
+set search_path = pg_catalog
 as $$
 declare
   feature_row record;
@@ -339,7 +339,7 @@ create or replace function private.evaluate_v1_filter_experiment(
 ) returns uuid
 language plpgsql
 security definer
-set search_path = pg_catalog, public, private
+set search_path = pg_catalog
 as $$
 declare
   experiment_id uuid;
@@ -458,7 +458,7 @@ create or replace function public.run_v1_filter_experiment(
 ) returns uuid
 language sql
 security invoker
-set search_path = pg_catalog, public, private
+set search_path = pg_catalog
 as $$
   select private.evaluate_v1_filter_experiment(
     p_experiment_name,p_hypothesis,p_max_spread_bps,
