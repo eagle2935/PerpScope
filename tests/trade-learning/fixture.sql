@@ -32,3 +32,36 @@ create table public.paper_trades(
  duration_seconds bigint, last_checked_at timestamptz, cycle_number integer,
  created_at timestamptz default now(), updated_at timestamptz default now(),
  simulated_pnl_usd numeric);
+
+-- Seed 300 closed historical trades before migration so its backfill is exercised.
+insert into public.trade_candidates(id,scan_id,symbol,side,score,entry_price,take_profit,stop_loss,
+ reasons,created_at,risk_reward,confidence_label,validation_status)
+select i,md5('scan-'||i)::uuid,'TST'||lpad(i::text,4,'0'),'LONG',85,100,104,98,
+ '["momentum","pullback"]'::jsonb,now()-(300-i)*interval '1 hour',2,'HIGH','valid'
+from generate_series(1,300) i;
+insert into public.market_analysis(scan_id,symbol,timeframe_data,orderbook_imbalance,spread_bps,
+ open_interest_usd,open_interest_change_pct,taker_buy_sell_ratio,trend_alignment,data_quality,signal_score,captured_at)
+select md5('scan-'||i)::uuid,'TST'||lpad(i::text,4,'0'),
+ '{"15m":{"atr14":1,"close":100}}'::jsonb,
+ case when i%5=0 then -0.3 else 0.3 end,
+ case when i%5=0 then 10 else 1 end,
+ 100000,case when i%5=0 then 0 else 0.5 end,
+ case when i%5=0 then 0.8 else 1.2 end,
+ 'BULLISH','ok',85,now()-(300-i)*interval '1 hour'
+from generate_series(1,300) i;
+insert into public.market_snapshots(scan_id,symbol,quote_volume,funding_rate,open_interest,long_short_ratio,price_change_pct,captured_at)
+select md5('scan-'||i)::uuid,'TST'||lpad(i::text,4,'0'),100000,0.001,200,1.1,2,now()-(300-i)*interval '1 hour'
+from generate_series(1,300) i;
+insert into public.paper_trades(id,source_candidate_id,scan_id,symbol,side,score,confidence_label,
+ entry_price,stop_loss,take_profit,risk_reward,signal_created_at,status,exit_price,exit_at,exit_reason,
+ realized_r,simulated_pnl_usd,duration_seconds,created_at,updated_at)
+select md5('paper-'||i)::uuid,i,md5('scan-'||i)::uuid,'TST'||lpad(i::text,4,'0'),
+ 'LONG',85,'HIGH',100,98,104,2,now()-(300-i)*interval '1 hour',
+ case when i%5=1 then 'LOSS' else 'WIN' end,
+ case when i%5=1 then 99 else 104 end,
+ now()-(300-i)*interval '1 hour'+interval '30 minutes',
+ case when i%5=1 then 'TEST_LOSS' else 'TEST_WIN' end,
+ case when i%5=0 then -1.5 when i%5=1 then -0.5 else 2 end,
+ case when i%5=0 then -1.5 when i%5=1 then -0.5 else 2 end,
+ 1800,now()-(300-i)*interval '1 hour',now()
+from generate_series(1,300) i;
