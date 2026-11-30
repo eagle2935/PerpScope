@@ -30,3 +30,45 @@ do $$ begin
  if (select active_strategy_version from public.strategy_control limit 1) <> 'v1_baseline_2r' then raise exception 'baseline version altered'; end if;
  if (select active_parameters->>'risk_reward' from public.strategy_control limit 1) <> '2' then raise exception '2R baseline altered'; end if;
 end $$;
+
+-- Verify no client role can mutate learning data or run experiment evaluation.
+do $$ begin
+ if has_table_privilege('anon','public.trade_learning_snapshots','INSERT')
+   or has_table_privilege('anon','public.trade_learning_snapshots','UPDATE')
+   or has_table_privilege('anon','public.trade_learning_snapshots','DELETE')
+   or has_table_privilege('authenticated','public.trade_learning_snapshots','INSERT')
+   or has_table_privilege('authenticated','public.trade_learning_snapshots','UPDATE')
+   or has_table_privilege('authenticated','public.trade_learning_snapshots','DELETE')
+ then raise exception 'client role has learning snapshot write privileges'; end if;
+ if has_table_privilege('anon','public.strategy_experiments','SELECT')
+   or has_table_privilege('authenticated','public.strategy_experiments','SELECT')
+ then raise exception 'client role can read private experiment records'; end if;
+ if has_table_privilege('anon','public.strategy_control','SELECT')
+   or has_table_privilege('authenticated','public.strategy_control','SELECT')
+ then raise exception 'client role can read strategy control'; end if;
+ if has_function_privilege('anon','public.run_v1_filter_experiment(text,text,numeric,numeric,numeric,boolean)','EXECUTE')
+   or has_function_privilege('authenticated','public.run_v1_filter_experiment(text,text,numeric,numeric,numeric,boolean)','EXECUTE')
+ then raise exception 'client role can execute experiment evaluator'; end if;
+ if not has_function_privilege('service_role','public.run_v1_filter_experiment(text,text,numeric,numeric,numeric,boolean)','EXECUTE')
+ then raise exception 'service_role cannot execute experiment evaluator'; end if;
+end $$;
+
+-- Verify evaluator handles insufficient samples safely and never promotes automatically.
+set role service_role;
+select public.run_v1_filter_experiment('ci_insufficient_sample','CI test: no eligible historical sample');
+reset role;
+do $$ begin
+ if not exists(select 1 from public.strategy_experiments
+   where experiment_name='ci_insufficient_sample' and status='rejected'
+     and promotion_eligible=false and auto_promoted=false)
+ then raise exception 'insufficient-sample experiment was not safely rejected'; end if;
+ if (select auto_promotion_enabled from public.strategy_control limit 1) is distinct from false
+ then raise exception 'automatic promotion unexpectedly enabled'; end if;
+end $$;
+
+-- Verify client roles cannot write through table grants (catalog-level privilege check above)
+-- and that snapshot rows remain unique per paper trade.
+do $$ begin
+ if exists(select paper_trade_id from public.trade_learning_snapshots group by paper_trade_id having count(*)>1)
+ then raise exception 'duplicate snapshot key'; end if;
+end $$;
