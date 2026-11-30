@@ -58,10 +58,10 @@ insert into public.paper_trades(id,source_candidate_id,scan_id,symbol,side,score
 select md5('paper-'||i)::uuid,i,md5('scan-'||i)::uuid,'TST'||lpad(i::text,4,'0'),
  'LONG',85,'HIGH',100,98,104,2,now()-(300-i)*interval '1 hour',
  case when i%5=1 then 'LOSS' else 'WIN' end,
- case when i%5=1 then 99 else 104 end,
+ case when i%5 in (0,1,2) then 99 else 104 end,
  now()-(300-i)*interval '1 hour'+interval '30 minutes',
- case when i%5=1 then 'TEST_LOSS' else 'TEST_WIN' end,
- case when i%5=0 then -1.5 when i%5=1 then -0.5 else 2 end,
+ case when i%5 in (0,1,2) then 'TEST_LOSS' else 'TEST_WIN' end,
+ case when i%5=0 then -1.5 when i%5=1 then -0.5 when i%5=2 then -0.25 else 2 end,
  case when i%5=0 then -1.5 when i%5=1 then -0.5 else 2 end,
  1800,now()-(300-i)*interval '1 hour',now()
 from generate_series(1,300) i;
