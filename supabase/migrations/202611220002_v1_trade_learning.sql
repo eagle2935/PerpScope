@@ -80,10 +80,16 @@ begin
            ms.long_short_ratio, ms.price_change_pct
       into feature_row
     from public.trade_candidates tc
-    left join public.market_analysis ma
-      on ma.scan_id = new.scan_id and ma.symbol = new.symbol
-    left join public.market_snapshots ms
-      on ms.scan_id = new.scan_id and ms.symbol = new.symbol
+    left join lateral (
+      select ma.* from public.market_analysis ma
+      where ma.scan_id = new.scan_id and ma.symbol = new.symbol
+      order by ma.captured_at desc nulls last, ma.id desc limit 1
+    ) ma on true
+    left join lateral (
+      select ms.* from public.market_snapshots ms
+      where ms.scan_id = new.scan_id and ms.symbol = new.symbol
+      order by ms.captured_at desc nulls last, ms.id desc limit 1
+    ) ms on true
     where tc.id = new.source_candidate_id;
 
     reasons := coalesce(feature_row.reasons, '[]'::jsonb);
@@ -248,8 +254,16 @@ select
   pt.duration_seconds,case when pt.status<>'OPEN' then coalesce(pt.exit_at,pt.updated_at) else null end
 from public.paper_trades pt
 left join public.trade_candidates tc on tc.id=pt.source_candidate_id
-left join public.market_analysis ma on ma.scan_id=pt.scan_id and ma.symbol=pt.symbol
-left join public.market_snapshots ms on ms.scan_id=pt.scan_id and ms.symbol=pt.symbol
+left join lateral (
+  select ma.* from public.market_analysis ma
+  where ma.scan_id=pt.scan_id and ma.symbol=pt.symbol
+  order by ma.captured_at desc nulls last, ma.id desc limit 1
+) ma on true
+left join lateral (
+  select ms.* from public.market_snapshots ms
+  where ms.scan_id=pt.scan_id and ms.symbol=pt.symbol
+  order by ms.captured_at desc nulls last, ms.id desc limit 1
+) ms on true
 on conflict (paper_trade_id) do nothing;
 
 create or replace view public.trade_learning_performance
