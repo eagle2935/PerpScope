@@ -1,0 +1,34 @@
+name: Trade learning migration isolated tests
+on:
+  push:
+    branches: [v1-improvement-lab]
+    paths:
+      - 'supabase/migrations/202611220002_v1_trade_learning.sql'
+      - '.github/workflows/trade-learning-test.yml'
+      - 'tests/trade-learning/**'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'supabase/migrations/202611220002_v1_trade_learning.sql'
+      - '.github/workflows/trade-learning-test.yml'
+      - 'tests/trade-learning/**'
+jobs:
+  postgres-test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create production-like schema fixtures
+        run: PGPASSWORD=postgres psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f tests/trade-learning/fixture.sql
+      - name: Run migration
+        run: PGPASSWORD=postgres psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f supabase/migrations/202611220002_v1_trade_learning.sql
+      - name: Run assertions
+        run: PGPASSWORD=postgres psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f tests/trade-learning/assertions.sql
