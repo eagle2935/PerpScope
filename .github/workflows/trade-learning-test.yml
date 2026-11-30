@@ -6,6 +6,7 @@ on:
       - 'supabase/migrations/202611220002_v1_trade_learning.sql'
       - '.github/workflows/trade-learning-test.yml'
       - 'tests/trade-learning/**'
+      - 'supabase/rollback/**'
   pull_request:
     branches: [main]
     paths:
@@ -32,3 +33,7 @@ jobs:
         run: PGPASSWORD=postgres psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f supabase/migrations/202611220002_v1_trade_learning.sql
       - name: Run assertions
         run: PGPASSWORD=postgres psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f tests/trade-learning/assertions.sql
+      - name: Test scoped rollback in disposable database
+        run: PGPASSWORD=postgres psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f supabase/rollback/202611220002_v1_trade_learning_rollback.sql
+      - name: Verify rollback preserves scanner source tables
+        run: PGPASSWORD=postgres psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f tests/trade-learning/rollback-assertions.sql
