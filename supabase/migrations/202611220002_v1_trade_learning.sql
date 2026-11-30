@@ -459,12 +459,12 @@ create or replace function public.run_v1_filter_experiment(
 language sql
 security invoker
 set search_path = pg_catalog, public, private
-as $
+as $$
   select private.evaluate_v1_filter_experiment(
     p_experiment_name,p_hypothesis,p_max_spread_bps,
     p_min_oi_change_pct,p_min_orderbook_abs,p_require_taker_confirmation
   );
-$;
+$$;
 revoke all on function public.run_v1_filter_experiment(text,text,numeric,numeric,numeric,boolean)
   from public, anon, authenticated;
 grant execute on function public.run_v1_filter_experiment(text,text,numeric,numeric,numeric,boolean)
