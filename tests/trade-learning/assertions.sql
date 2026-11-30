@@ -55,7 +55,7 @@ end $$;
 
 -- Verify evaluator handles insufficient samples safely and never promotes automatically.
 set role service_role;
-select public.run_v1_filter_experiment('ci_insufficient_sample','CI test: no eligible historical sample');
+select public.run_v1_filter_experiment('ci_insufficient_sample','CI test: no eligible historical sample',-1,999,999,true);
 reset role;
 do $$ begin
  if not exists(select 1 from public.strategy_experiments
