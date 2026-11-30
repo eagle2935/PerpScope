@@ -174,10 +174,14 @@ $$;
 
 revoke all on function private.capture_v1_trade_learning() from public, anon, authenticated;
 drop trigger if exists trg_capture_v1_trade_learning on public.paper_trades;
+drop trigger if exists trg_capture_v1_trade_learning_outcome on public.paper_trades;
+-- PostgreSQL does not allow UPDATE OF column lists combined with INSERT events.
 create trigger trg_capture_v1_trade_learning
-after insert or update of status, exit_price, exit_at, exit_reason, realized_r,
-  simulated_pnl_usd, duration_seconds
-on public.paper_trades
+after insert on public.paper_trades
+for each row execute function private.capture_v1_trade_learning();
+create trigger trg_capture_v1_trade_learning_outcome
+after update of status, exit_price, exit_at, exit_reason, realized_r,
+  simulated_pnl_usd, duration_seconds on public.paper_trades
 for each row execute function private.capture_v1_trade_learning();
 
 -- Backfill historical paper trades using their original scan feature rows.
