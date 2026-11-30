@@ -43,10 +43,10 @@ insert into public.market_analysis(scan_id,symbol,timeframe_data,orderbook_imbal
  open_interest_usd,open_interest_change_pct,taker_buy_sell_ratio,trend_alignment,data_quality,signal_score,captured_at)
 select md5('scan-'||i)::uuid,'TST'||lpad(i::text,4,'0'),
  '{"15m":{"atr14":1,"close":100}}'::jsonb,
- case when i%5=0 then -0.3 else 0.3 end,
- case when i%5=0 then 10 else 1 end,
- 100000,case when i%5=0 then 0 else 0.5 end,
- case when i%5=0 then 0.8 else 1.2 end,
+ case when i%5 in (0,1) then -0.3 else 0.3 end,
+ case when i%5 in (0,1) then 10 else 1 end,
+ 100000,case when i%5 in (0,1) then 0 else 0.5 end,
+ case when i%5 in (0,1) then 0.8 else 1.2 end,
  'BULLISH','ok',85,now()-(300-i)*interval '1 hour'
 from generate_series(1,300) i;
 insert into public.market_snapshots(scan_id,symbol,quote_volume,funding_rate,open_interest,long_short_ratio,price_change_pct,captured_at)
@@ -57,11 +57,11 @@ insert into public.paper_trades(id,source_candidate_id,scan_id,symbol,side,score
  realized_r,simulated_pnl_usd,duration_seconds,created_at,updated_at)
 select md5('paper-'||i)::uuid,i,md5('scan-'||i)::uuid,'TST'||lpad(i::text,4,'0'),
  'LONG',85,'HIGH',100,98,104,2,now()-(300-i)*interval '1 hour',
- case when i%5=1 then 'LOSS' else 'WIN' end,
+ case when i%5 in (0,1,2) then 'LOSS' else 'WIN' end,
  case when i%5 in (0,1,2) then 99 else 104 end,
  now()-(300-i)*interval '1 hour'+interval '30 minutes',
  case when i%5 in (0,1,2) then 'TEST_LOSS' else 'TEST_WIN' end,
  case when i%5=0 then -1.5 when i%5=1 then -0.5 when i%5=2 then -0.25 else 2 end,
- case when i%5=0 then -1.5 when i%5=1 then -0.5 else 2 end,
+ case when i%5=0 then -1.5 when i%5=1 then -0.5 when i%5=2 then -0.25 else 2 end,
  1800,now()-(300-i)*interval '1 hour',now()
 from generate_series(1,300) i;
