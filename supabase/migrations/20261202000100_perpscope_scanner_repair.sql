@@ -51,7 +51,7 @@ begin
  if exists(select 1 from public.paper_trades where symbol=v_symbol and side=v_side and status='OPEN') then return false; end if;
  insert into public.paper_trades(source_candidate_id,scan_id,symbol,side,setup_identity_key,entry_spread_bps,fee_rate_per_side,score,confidence_label,entry_price,simulated_account_usd,simulated_risk_usd,simulated_position_usd,stop_loss,take_profit,risk_reward,signal_created_at,last_checked_at,funding_status)
  values((p_trade->>'source_candidate_id')::bigint,(p_trade->>'scan_id')::uuid,v_symbol,v_side,p_trade->>'setup_identity_key',nullif(p_trade->>'entry_spread_bps','')::numeric,(p_trade->>'fee_rate_per_side')::numeric,(p_trade->>'score')::numeric,p_trade->>'confidence_label',(p_trade->>'entry_price')::numeric,(p_trade->>'simulated_account_usd')::numeric,(p_trade->>'simulated_risk_usd')::numeric,(p_trade->>'simulated_position_usd')::numeric,(p_trade->>'stop_loss')::numeric,(p_trade->>'take_profit')::numeric,(p_trade->>'risk_reward')::numeric,(p_trade->>'signal_created_at')::timestamptz,(p_trade->>'last_checked_at')::timestamptz,'UNAVAILABLE')
- on conflict(setup_identity_key) where setup_identity_key is not null do nothing returning id into v_inserted;
+ on conflict do nothing returning id into v_inserted;
  return v_inserted is not null;
 end $$;
 revoke all on function public.try_create_scanner_paper_trade(jsonb) from public,anon,authenticated;
