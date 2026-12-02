@@ -367,8 +367,13 @@ Deno.serve(async(req)=>{
         const longBook=!!book&&book.imbalance>=0.08,shortBook=!!book&&book.imbalance<=-0.08;
         const longTaker=takerRatio!==null&&takerRatio>=1.03,shortTaker=takerRatio!==null&&takerRatio<=0.97;
         const oiConfirmed=oiChange!==null&&oiChange>=0.15;
-        const directionCheckLong=confirmDirection({side:"LONG",oiChangePct:oiChange,takerBuySellRatio:takerRatio,priceChangePct:m5?.priceChangePct??null,momentumConfirmed:momentumLong});
-        const directionCheckShort=confirmDirection({side:"SHORT",oiChangePct:oiChange,takerBuySellRatio:takerRatio,priceChangePct:m5?.priceChangePct??null,momentumConfirmed:momentumShort});
+        // Indicator JSON has no priceChangePct field. Derive it from the last
+        // fully closed 5m candle and its predecessor, never from the live candle.
+        const closed5mPriceChangePct=Array.isArray(k5)&&k5.length>=3
+          ? ((Number(k5[k5.length-2][4])-Number(k5[k5.length-3][4]))/Number(k5[k5.length-3][4]))*100
+          : null;
+        const directionCheckLong=confirmDirection({side:"LONG",oiChangePct:oiChange,takerBuySellRatio:takerRatio,priceChangePct:closed5mPriceChangePct,momentumConfirmed:momentumLong});
+        const directionCheckShort=confirmDirection({side:"SHORT",oiChangePct:oiChange,takerBuySellRatio:takerRatio,priceChangePct:closed5mPriceChangePct,momentumConfirmed:momentumShort});
         const oiShortConfirmed=oiChange!==null&&oiChange>=0.15;
         const spreadConfirmed=!!book&&book.spreadBps!==null&&book.spreadBps<=5;
         const dataComplete=!!m5&&!!m15&&!!tf["1h"]&&!!tf["4h"]&&!!book&&!!oiHist?.length&&!!taker?.length;
