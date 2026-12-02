@@ -177,10 +177,12 @@ async function updateOpenPaperTrades(supabase: any) {
   for(const t of trades){const a=bySymbol.get(t.symbol)??[];a.push(t);bySymbol.set(t.symbol,a);}
   let checked=0,completed=0,updateFailed=0; const now=Date.now();
   for(const [symbol,group] of bySymbol){
-    const earliest=Math.min(...group.map((t:any)=>new Date(t.last_checked_at).getTime()));
-    const start=Math.floor(earliest/60000)*60000+60000;
+    // Funding history must begin at each trade's original signal time, not
+    // last_checked_at (which advances every scan and would omit prior settlements).
+    const earliest=Math.min(...group.map((t:any)=>new Date(t.signal_created_at).getTime()));
+    const candleStart=Math.floor(Math.min(...group.map((t:any)=>new Date(t.last_checked_at).getTime()))/60000)*60000+60000;
     const [candles,fundingEvents]=await Promise.all([
-      fetchMinuteCandles(symbol,start,now),
+      fetchMinuteCandles(symbol,candleStart,now),
       fetchFundingEvents(symbol,earliest,now)
     ]);
     if(!Array.isArray(candles)||!candles.length)continue;
@@ -243,10 +245,11 @@ async function updateOpenWatchSignals(supabase: any) {
   for(const x of signals){const a=groups.get(x.symbol)??[];a.push(x);groups.set(x.symbol,a);}
   let checked=0,completed=0,expired=0;
   for(const [symbol,group] of groups){
-    const earliest=Math.min(...group.map((x:any)=>new Date(x.last_checked_at).getTime()));
-    const start=Math.floor(earliest/60000)*60000+60000;
+    // Keep the complete funding window from each signal's creation.
+    const earliest=Math.min(...group.map((x:any)=>new Date(x.signal_created_at).getTime()));
+    const candleStart=Math.floor(Math.min(...group.map((x:any)=>new Date(x.last_checked_at).getTime()))/60000)*60000+60000;
     const [candles,funding]=await Promise.all([
-      fetchMinuteCandles(symbol,start,now),
+      fetchMinuteCandles(symbol,candleStart,now),
       fetchFundingEvents(symbol,earliest,now)
     ]);
     if(!Array.isArray(candles)||!candles.length)continue;
