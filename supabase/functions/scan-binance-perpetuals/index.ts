@@ -92,20 +92,25 @@ async function fetchMinuteCandles(symbol:string,startMs:number,endMs:number,maxP
   for(let page=0;page<maxPages&&cursor<=endMs;page++){
     const batch=await optional(`/fapi/v1/klines?symbol=${symbol}&interval=1m&startTime=${cursor}&endTime=${endMs}&limit=1000`);
     if(!Array.isArray(batch))return null;
-    if(batch.length===0)break;
+    // An empty or shifted page is not proof of a complete price path.
+    if(batch.length===0)return null;
     let previous:number|null=null;
     for(const k of batch){
       const open=Number(k?.[0]),close=Number(k?.[6]);
-      if(!Number.isFinite(open)||!Number.isFinite(close)||close<open||open<cursor||open>endMs)return null;
+      if(!Number.isFinite(open)||!Number.isFinite(close)||close<open||open!==cursor||open>endMs)return null;
       if(previous!==null&&open!==previous+60000)return null;
       if(all.length&&open!==Number(all[all.length-1][0])+60000)return null;
       previous=open;
+      cursor=open+60000;
     }
     all.push(...batch);
     if(batch.length<1000)break;
-    cursor=Number(batch[batch.length-1][0])+60000;
     if(page===maxPages-1&&cursor<=endMs)return null;
   }
+  // Require continuous coverage through the latest fully closed minute.
+  // Otherwise do not advance last_checked_at or infer an outcome/expiry.
+  const expectedLastClose=Math.floor(endMs/60000)*60000-1;
+  if(!all.length||Number(all[all.length-1][6])<expectedLastClose)return null;
   return all;
 }
 
@@ -270,8 +275,11 @@ async function updateOpenWatchSignals(supabase: any) {
       const last=relevant[relevant.length-1];
       const expiryMs=new Date(signal.expires_at).getTime();
       const expiredNow=watchExpiry(new Date(signal.signal_created_at).getTime(),now);
-      const expiryCovered=expiredNow&&!!last&&Number(last[6])>=expiryMs;
-      let patch:any=outcome??(expiryCovered?{status:"EXPIRED",exit_reason:"MAX_HOLD_24H",last_checked_at:new Date(Number(last[6])).toISOString(),updated_at:new Date().toISOString()}:last?{last_checked_at:new Date(Number(last[6])).toISOString(),updated_at:new Date().toISOString()}:null);
+      // The candle that proves coverage of the deadline may close after the
+      // exact expiry timestamp. Do not evaluate that post-expiry candle for TP/SL,
+      // but do use its close-time coverage to finalize the WATCH as EXPIRED.
+      const expiryCovered=expiredNow&&closed.some((k:any[])=>Number(k[6])>=expiryMs);
+      let patch:any=outcome??(expiryCovered?{status:"EXPIRED",exit_reason:"MAX_HOLD_24H",last_checked_at:new Date(expiryMs).toISOString(),updated_at:new Date().toISOString()}:last?{last_checked_at:new Date(Number(last[6])).toISOString(),updated_at:new Date().toISOString()}:null);
       if(outcome){
         const f=resolveFunding(funding,new Date(signal.signal_created_at).getTime(),new Date(outcome.exit_at).getTime());
         const notional=Number(signal.simulated_position_usd??0),feeRate=Number(signal.fee_rate_per_side??0.0005),slippageBps=Math.max(1,Number(signal.entry_spread_bps??2)/2);
