@@ -212,7 +212,7 @@ async function updateOpenWatchSignals(supabase: any) {
     const closed=candles.filter((k:any[])=>Number(k[6])<now);
     for(const signal of group){
       const from=Math.floor(new Date(signal.last_checked_at).getTime()/60000)*60000+60000;
-      const relevant=closed.filter((k:any[])=>Number(k[0])>=from&&Number(k[6])<=new Date(signal.expires_at).getTime());
+      const relevant=closed.filter((k:any[])=>Number(k[0])>=from&&Number(k[6])<=Math.min(now,new Date(signal.expires_at).getTime()));
       let outcome:any=null;
       for(const k of relevant){
         const result=evaluatePath({side:signal.side,high:Number(k[2]),low:Number(k[3]),stop:Number(signal.stop_loss),target:Number(signal.take_profit)});
