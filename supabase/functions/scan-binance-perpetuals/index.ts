@@ -219,7 +219,7 @@ async function updateOpenWatchSignals(supabase: any) {
     const earliest=Math.min(...group.map((x:any)=>new Date(x.last_checked_at).getTime()));
     const start=Math.floor(earliest/60000)*60000+60000;
     const [candles,funding]=await Promise.all([
-      optional(`/fapi/v1/klines?symbol=${symbol}&interval=1m&startTime=${start}&limit=1000`),
+      fetchMinuteCandles(symbol,start,now),
       optional(`/fapi/v1/fundingRate?symbol=${symbol}&startTime=${earliest}&endTime=${now}&limit=1000`)
     ]);
     if(!Array.isArray(candles)||!candles.length)continue;
@@ -238,8 +238,10 @@ async function updateOpenWatchSignals(supabase: any) {
         }
       }
       const last=relevant[relevant.length-1];
-      const expiredNow=now>=new Date(signal.expires_at).getTime();
-      let patch:any=outcome??(last?{last_checked_at:new Date(Number(last[6])).toISOString(),updated_at:new Date().toISOString()}:expiredNow?{status:"EXPIRED",exit_reason:"MAX_HOLD_24H",last_checked_at:new Date(signal.expires_at).toISOString(),updated_at:new Date().toISOString()}:null);
+      const expiryMs=new Date(signal.expires_at).getTime();
+      const expiredNow=watchExpiry(new Date(signal.signal_created_at).getTime(),now);
+      const expiryCovered=expiredNow&&!!last&&Number(last[6])>=expiryMs;
+      let patch:any=outcome??(expiryCovered?{status:"EXPIRED",exit_reason:"MAX_HOLD_24H",last_checked_at:new Date(Number(last[6])).toISOString(),updated_at:new Date().toISOString()}:last?{last_checked_at:new Date(Number(last[6])).toISOString(),updated_at:new Date().toISOString()}:null);
       if(outcome){
         const f=resolveFunding(funding,new Date(signal.signal_created_at).getTime(),new Date(outcome.exit_at).getTime());
         const notional=Number(signal.simulated_position_usd??0),feeRate=Number(signal.fee_rate_per_side??0.0005),slippageBps=Math.max(1,Number(signal.entry_spread_bps??2)/2);
