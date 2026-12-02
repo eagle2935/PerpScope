@@ -21,6 +21,9 @@ test("fees, slippage and funding are deducted directionally",()=>{
 test("funding fetch failure is unavailable, not a zero-cost observation",()=>{
  assert.deepEqual(resolveFunding(null,0,100),{available:false,rates:[]});
  assert.deepEqual(resolveFunding([{fundingTime:50,fundingRate:.0001}],0,100),{available:true,rates:[.0001]});
+ assert.deepEqual(resolveFunding([{fundingTime:50,fundingRate:"bad"}],0,100),{available:false,rates:[]});
+ assert.deepEqual(resolveFunding([{fundingTime:"bad",fundingRate:.0001}],0,100),{available:false,rates:[]});
+ assert.deepEqual(resolveFunding([],0,100),{available:true,rates:[]});
 });
 test("same candle TP and SL resolves conservatively as loss",()=>{
  assert.equal(evaluatePath({side:"LONG",high:105,low:95,stop:98,target:104}),"LOSS");
