@@ -241,7 +241,7 @@ async function updateOpenWatchSignals(supabase: any) {
   if(!signals?.length)return {checked:0,completed:0,expired:0};
   const groups=new Map<string,any[]>();
   for(const x of signals){const a=groups.get(x.symbol)??[];a.push(x);groups.set(x.symbol,a);}
-  let checked=0,completed=0;
+  let checked=0,completed=0,expired=0;
   for(const [symbol,group] of groups){
     const earliest=Math.min(...group.map((x:any)=>new Date(x.last_checked_at).getTime()));
     const start=Math.floor(earliest/60000)*60000+60000;
