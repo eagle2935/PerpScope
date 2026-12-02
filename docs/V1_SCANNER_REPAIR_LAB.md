@@ -58,6 +58,18 @@
 - Report trade count, win rate, gross expectancy, net expectancy, drawdown, average holding time, cost drag, and missed-WATCH hit rate by side/setup/symbol.
 - Keep the 2R target fixed. Do not tune thresholds on the out-of-sample period.
 
+## Implementation review status (2026-12-02)
+
+The first integration pass is **not release-ready**. In particular:
+- The setup key currently uses symbol/side/candle/trend plus a zero entry bucket; the planned normalized entry/stop/target identity is not implemented.
+- There is no atomic active-trade guard for a symbol/side.
+- WATCH tracking currently has no max-hold/expiry path.
+- Funding fetch failures are treated as an empty funding-rate array in the resolver; that incorrectly implies zero funding instead of an unavailable cost. This must be fixed before any net-performance claims.
+- The candidate persistence schema and paper-trade table constraints still need a disposable-database integration test.
+- The branch now has a Deno GitHub Actions workflow and a successful run, but that is only unit tests plus static type-check, not a database integration test.
+
+See [V1_SCANNER_REPAIR_REPLAY.md](./V1_SCANNER_REPAIR_REPLAY.md) for the sampled-price chronological diagnostic. Its later holdout showed no material improvement and is not an execution-grade backtest.
+
 ## Acceptance gates before any production proposal
 1. Unit tests for setup-key stability, candle-close boundaries, LONG/SHORT symmetry, missing-data rejection, cost arithmetic, funding settlement counting, and same-candle TP/SL.
 2. Database tests prove duplicate key and active-trade guards remain safe under concurrent insert attempts.
