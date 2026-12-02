@@ -177,7 +177,7 @@ async function updateOpenPaperTrades(supabase: any) {
         const exitAt = new Date(outcome.exit_at).getTime();
         const startAt = new Date(trade.signal_created_at).getTime();
         const rates = Array.isArray(fundingEvents) ? fundingEvents.filter((e:any)=>Number(e.fundingTime)>=startAt&&Number(e.fundingTime)<=exitAt).map((e:any)=>Number(e.fundingRate)) : [];
-        const costs = calculateNetResult({ grossR: Number(outcome.gross_realized_r), riskUsd: Number(trade.simulated_risk_usd ?? 2), positionNotionalUsd: Number(trade.simulated_position_usd ?? 0), feeRatePerSide: Number(trade.fee_rate_per_side ?? 0.0005), slippageBpsPerSide: Math.max(1, Number(trade.entry_spread_bps ?? 2) / 2), fundingRates: rates, side: trade.side });
+        const costs = calculateNetResult({ grossR: Number(outcome.gross_realized_r), riskUsd: Number(trade.simulated_risk_usd ?? 2), positionNotionalUsd: Number(trade.simulated_position_usd ?? (Number(trade.simulated_risk_usd ?? 2)*Number(trade.entry_price)/Math.abs(Number(trade.entry_price)-Number(trade.stop_loss)))), feeRatePerSide: Number(trade.fee_rate_per_side ?? 0.0005), slippageBpsPerSide: Math.max(1, Number(trade.entry_spread_bps ?? 2) / 2), fundingRates: rates, side: trade.side });
         patch = { ...outcome, fees_paid_usd: Number(costs.feesUsd.toFixed(6)), slippage_cost_usd: Number(costs.slippageUsd.toFixed(6)), funding_paid_usd: Number(costs.fundingUsd.toFixed(6)), net_realized_r: Number(costs.netR.toFixed(6)), realized_r: Number(costs.netR.toFixed(6)), simulated_pnl_usd: Number(costs.netPnlUsd.toFixed(6)), net_simulated_pnl_usd: Number(costs.netPnlUsd.toFixed(6)) };
       }
       const { error: updateError } = await supabase.from("paper_trades").update(patch).eq("id", trade.id).eq("status", "OPEN");
