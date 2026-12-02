@@ -1,6 +1,6 @@
 # V1 scanner repair — chronological diagnostic report
 
-**Decision: DO NOT DEPLOY.** The repaired directional filter does not demonstrate robust out-of-sample improvement. This replay is a screening diagnostic, not an execution-grade backtest.
+**Decision: DO NOT DEPLOY YET.** The repaired directional filter does not demonstrate robust out-of-sample improvement. This replay is a screening diagnostic, not an execution-grade backtest.
 
 ## Validation completed
 
