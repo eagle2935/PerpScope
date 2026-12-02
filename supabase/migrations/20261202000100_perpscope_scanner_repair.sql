@@ -41,7 +41,7 @@ create index if not exists watch_signal_outcomes_open_idx on public.watch_signal
 -- Serialize by symbol/side, then check for an existing active paper trade and insert idempotently.
 create or replace function public.try_create_scanner_paper_trade(p_trade jsonb)
 returns boolean language plpgsql security invoker set search_path=public,pg_temp as $$
-declare v_symbol text; v_side text; v_inserted bigint;
+declare v_symbol text; v_side text; v_inserted uuid;
 begin
  v_symbol:=p_trade->>'symbol'; v_side:=p_trade->>'side';
  if v_symbol is null or v_side not in ('LONG','SHORT') or p_trade->>'setup_identity_key' is null then
