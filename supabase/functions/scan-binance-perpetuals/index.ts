@@ -257,7 +257,24 @@ async function updateOpenWatchSignals(supabase: any) {
       fetchMinuteCandles(symbol,candleStart,now),
       fetchFundingEvents(symbol,earliest,now)
     ]);
-    if(!Array.isArray(candles)||!candles.length)continue;
+    if(!Array.isArray(candles)||!candles.length){
+      // A WATCH must still expire at its deadline even if price history has a
+      // gap. Record an explicitly unverified expiry; never fabricate a win,
+      // loss, zero funding, or net P&L from missing candles.
+      for(const signal of group){
+        const expiryMs=new Date(signal.expires_at).getTime();
+        if(Number.isFinite(expiryMs)&&now>=expiryMs){
+          const {error:updateError}=await supabase.from("watch_signal_outcomes").update({
+            status:"EXPIRED",exit_reason:"MAX_HOLD_24H_DATA_GAP",last_checked_at:new Date(expiryMs).toISOString(),
+            funding_status:"UNAVAILABLE",funding_paid_usd:null,net_realized_r:null,net_simulated_pnl_usd:null,
+            updated_at:new Date().toISOString()
+          }).eq("id",signal.id).eq("status","OPEN");
+          if(updateError)throw updateError;
+          expired++;
+        }
+      }
+      continue;
+    }
     const closed=candles.filter((k:any[])=>Number(k[6])<now);
     for(const signal of group){
       const from=Math.floor(new Date(signal.last_checked_at).getTime()/60000)*60000+60000;
