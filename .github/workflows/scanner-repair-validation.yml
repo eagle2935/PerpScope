@@ -1,0 +1,31 @@
+name: PerpScope scanner repair validation
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "supabase/functions/scan-binance-perpetuals/**"
+      - "supabase/migrations/**"
+      - ".github/workflows/scanner-repair-validation.yml"
+  push:
+    branches: [v1-scanner-repair-lab]
+    paths:
+      - "supabase/functions/scan-binance-perpetuals/**"
+      - "supabase/migrations/**"
+      - ".github/workflows/scanner-repair-validation.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Unit tests
+        run: deno test --allow-read supabase/functions/scan-binance-perpetuals/repair-model.test.ts
+      - name: Edge Function type check
+        run: deno check supabase/functions/scan-binance-perpetuals/index.ts
