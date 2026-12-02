@@ -8,11 +8,14 @@ export function confirmDirection(x: DirectionalInputs): { confirmed: boolean; re
   return {confirmed:aligned,reasons:aligned?["OI expansion, price movement, taker flow and 5m momentum align"]:["Directional participation is not fully aligned"]};
 }
 export function makeSetupKey(input:{symbol:string;side:Direction;closed5mOpenTime:number;trendAlignment:string;entry:number;stop:number;target:number;tickSize:number}):string {
-  const vals=[input.closed5mOpenTime,input.entry,input.stop,input.target,input.tickSize];
-  if(!input.symbol||!vals.every(Number.isFinite)||input.closed5mOpenTime<=0||input.tickSize<=0||input.entry<=0||input.stop<=0||input.target<=0) throw new Error("Valid symbol, closed candle, prices and tick size are required");
-  const norm=(p:number)=>Math.round(p/input.tickSize);
-  return [input.symbol.toUpperCase(),input.side,input.closed5mOpenTime,input.trendAlignment,norm(input.entry),norm(input.stop),norm(input.target)].join(":");
+  if(!input.symbol||![input.closed5mOpenTime,input.entry,input.stop,input.target,input.tickSize].every(Number.isFinite)||
+    input.closed5mOpenTime<=0||input.tickSize<=0||input.entry<=0||input.stop<=0||input.target<=0)
+    throw new Error("Valid symbol, closed candle, prices and tick size are required");
+  // One identity per directional setup per fully closed 5m candle. Price jitter
+  // within that candle must not mint another paper entry after a prior exit.
+  return [input.symbol.toUpperCase(),input.side,input.closed5mOpenTime,input.trendAlignment].join(":");
 }
+
 export type CostInputs={grossR:number;riskUsd:number;positionNotionalUsd:number;feeRatePerSide:number;slippageBpsPerSide:number;fundingRates:number[];side:Direction};
 export function calculateNetResult(x:CostInputs) {
   const values=[x.grossR,x.riskUsd,x.positionNotionalUsd,x.feeRatePerSide,x.slippageBpsPerSide];
