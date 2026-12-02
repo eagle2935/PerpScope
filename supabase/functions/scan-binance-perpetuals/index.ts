@@ -95,109 +95,112 @@ function orderbook(depth:any) {
 
 
 
-// Paper-trade tracking only: this records and evaluates signals; it never places orders.
+// Paper-trade tracking only: no exchange orders are ever submitted.
 async function createPaperTrades(supabase: any, scanId: string) {
-  const { data: candidates, error } = await supabase
-    .from("trade_candidates")
+  const {data:candidates,error}=await supabase.from("trade_candidates")
     .select("id,scan_id,symbol,side,score,confidence_label,entry_price,stop_loss,take_profit,risk_reward,created_at,setup_identity_key,entry_spread_bps")
-    .eq("scan_id", scanId)
-    .in("side", ["LONG", "SHORT"])
-    .not("stop_loss", "is", null)
-    .not("take_profit", "is", null);
-  if (error) throw error;
-  if (!candidates?.length) return 0;
-  const records = candidates.filter((c: any) => {
-    const entry = Number(c.entry_price), stop = Number(c.stop_loss), target = Number(c.take_profit);
-    const rr = Math.abs(target - entry) / Math.abs(entry - stop);
-    return Number.isFinite(entry) && entry > 0 && Number.isFinite(stop) && stop > 0
-      && Number.isFinite(target) && Number.isFinite(rr) && Math.abs(rr - 2) <= 0.01
-      && (c.side === "LONG" ? stop < entry && target > entry : stop > entry && target < entry);
-  }).map((c: any) => ({
-    source_candidate_id: c.id, scan_id: c.scan_id, symbol: c.symbol, side: c.side, setup_identity_key: c.setup_identity_key, entry_spread_bps: c.entry_spread_bps, fee_rate_per_side: Number(Deno.env.get("SCANNER_TAKER_FEE_RATE") ?? "0.0005"),
-    score: c.score, confidence_label: c.confidence_label, entry_price: c.entry_price,
-    simulated_account_usd: 200, simulated_risk_usd: 2,
-    simulated_position_usd: Number(c.entry_price)>0 ? Number((2*Number(c.entry_price)/Math.abs(Number(c.entry_price)-Number(c.stop_loss))).toFixed(2)) : null,
-    stop_loss: c.stop_loss, take_profit: c.take_profit, risk_reward: c.risk_reward,
-    signal_created_at: c.created_at, last_checked_at: c.created_at,
-  }));
-  if (!records.length) return 0;
-  const { data, error: insertError } = await supabase.from("paper_trades")
-    .upsert(records, { onConflict: "setup_identity_key", ignoreDuplicates: true }).select("id");
-  if (insertError) throw insertError;
-  return data?.length ?? 0;
+    .eq("scan_id",scanId).in("side",["LONG","SHORT"]).not("stop_loss","is",null).not("take_profit","is",null);
+  if(error)throw error;
+  let created=0;
+  for(const c of candidates??[]){
+    const entry=Number(c.entry_price),stop=Number(c.stop_loss),target=Number(c.take_profit);
+    const rr=Math.abs(target-entry)/Math.abs(entry-stop);
+    if(!c.setup_identity_key||!Number.isFinite(entry)||entry<=0||!Number.isFinite(stop)||stop<=0||
+      !Number.isFinite(target)||!Number.isFinite(rr)||Math.abs(rr-2)>.01||
+      !(c.side==="LONG"?stop<entry&&target>entry:stop>entry&&target<entry)) continue;
+    const record={
+      source_candidate_id:c.id,scan_id:c.scan_id,symbol:c.symbol,side:c.side,setup_identity_key:c.setup_identity_key,
+      entry_spread_bps:c.entry_spread_bps,fee_rate_per_side:Number(Deno.env.get("SCANNER_TAKER_FEE_RATE")??"0.0005"),
+      score:c.score,confidence_label:c.confidence_label,entry_price:entry,simulated_account_usd:200,simulated_risk_usd:2,
+      simulated_position_usd:Number((2*entry/Math.abs(entry-stop)).toFixed(2)),stop_loss:stop,take_profit:target,
+      risk_reward:c.risk_reward,signal_created_at:c.created_at,last_checked_at:c.created_at
+    };
+    const {data,error:rpcError}=await supabase.rpc("try_create_scanner_paper_trade",{p_trade:record});
+    if(rpcError)throw rpcError;
+    if(data===true)created++;
+  }
+  return created;
 }
 
 async function updateOpenPaperTrades(supabase: any) {
-  const { data: trades, error } = await supabase.from("paper_trades")
-    .select("id,symbol,side,entry_price,stop_loss,take_profit,risk_reward,signal_created_at,last_checked_at,cycle_number,simulated_position_usd,simulated_risk_usd,entry_spread_bps,fee_rate_per_side")
-    .eq("status", "OPEN").order("last_checked_at", { ascending: true }).limit(500);
-  if (error) throw error;
-  if (!trades?.length) return { checked: 0, completed: 0 };
-  const bySymbol = new Map<string, any[]>();
-  for (const trade of trades) {
-    const list = bySymbol.get(trade.symbol) ?? [];
-    list.push(trade); bySymbol.set(trade.symbol, list);
-  }
-  let checked = 0, completed = 0, updateFailed = 0;
-  const now = Date.now();
-  for (const [symbol, group] of bySymbol) {
-    const earliest = Math.min(...group.map((t: any) => new Date(t.last_checked_at).getTime()));
-    const startTime = Math.floor(earliest / 60000) * 60000 + 60000;
-    const [candles, fundingEvents] = await Promise.all([optional(`/fapi/v1/klines?symbol=${symbol}&interval=1m&startTime=${startTime}&limit=1000`), optional(`/fapi/v1/fundingRate?symbol=${symbol}&startTime=${earliest}&endTime=${now}&limit=1000`)]);
-    if (!Array.isArray(candles) || !candles.length) continue;
-    const closed = candles.filter((k: any[]) => Number(k[6]) < now);
-    if (!closed.length) continue;
-    for (const trade of group) {
-      const tradeStart = Math.floor(new Date(trade.last_checked_at).getTime() / 60000) * 60000 + 60000;
-      const relevant = closed.filter((k: any[]) => Number(k[0]) >= tradeStart);
-      if (!relevant.length) continue;
-      let outcome: any = null;
-      for (const k of relevant) {
-        const high = Number(k[2]), low = Number(k[3]), closeTime = Number(k[6]);
-        const hitTp = trade.side === "LONG" ? high >= Number(trade.take_profit) : low <= Number(trade.take_profit);
-        const hitSl = trade.side === "LONG" ? low <= Number(trade.stop_loss) : high >= Number(trade.stop_loss);
-        if (hitTp || hitSl) {
-          const both = hitTp && hitSl, win = hitTp && !hitSl;
-          outcome = {
-            status: win ? "WIN" : "LOSS",
-            exit_price: win ? trade.take_profit : trade.stop_loss,
-            exit_at: new Date(closeTime).toISOString(),
-            exit_reason: both ? "BOTH_HIT_SAME_CANDLE" : win ? "TAKE_PROFIT" : "STOP_LOSS",
-            gross_realized_r: win ? Number(trade.risk_reward ?? 2) : -1,
-            gross_simulated_pnl_usd: Number(((win ? Number(trade.risk_reward ?? 2) : -1) * Number(trade.simulated_risk_usd ?? 2)).toFixed(2)),
-            duration_seconds: Math.max(0, Math.floor((closeTime - new Date(trade.signal_created_at).getTime()) / 1000)),
-            last_checked_at: new Date(closeTime).toISOString(), updated_at: new Date().toISOString(),
-          };
+  const {data:trades,error}=await supabase.from("paper_trades")
+    .select("id,symbol,side,entry_price,stop_loss,take_profit,risk_reward,signal_created_at,last_checked_at,simulated_position_usd,simulated_risk_usd,entry_spread_bps,fee_rate_per_side")
+    .eq("status","OPEN").order("last_checked_at",{ascending:true}).limit(500);
+  if(error)throw error;
+  if(!trades?.length)return {checked:0,completed:0,update_failed:0};
+  const bySymbol=new Map<string,any[]>();
+  for(const t of trades){const a=bySymbol.get(t.symbol)??[];a.push(t);bySymbol.set(t.symbol,a);}
+  let checked=0,completed=0,updateFailed=0; const now=Date.now();
+  for(const [symbol,group] of bySymbol){
+    const earliest=Math.min(...group.map((t:any)=>new Date(t.last_checked_at).getTime()));
+    const start=Math.floor(earliest/60000)*60000+60000;
+    const [candles,fundingEvents]=await Promise.all([
+      optional(`/fapi/v1/klines?symbol=${symbol}&interval=1m&startTime=${start}&limit=1000`),
+      optional(`/fapi/v1/fundingRate?symbol=${symbol}&startTime=${earliest}&endTime=${now}&limit=1000`)
+    ]);
+    if(!Array.isArray(candles)||!candles.length)continue;
+    const closed=candles.filter((k:any[])=>Number(k[6])<now);
+    for(const trade of group){
+      const from=Math.floor(new Date(trade.last_checked_at).getTime()/60000)*60000+60000;
+      const relevant=closed.filter((k:any[])=>Number(k[0])>=from); if(!relevant.length)continue;
+      let outcome:any=null;
+      for(const k of relevant){
+        const result=evaluatePath({side:trade.side,high:Number(k[2]),low:Number(k[3]),stop:Number(trade.stop_loss),target:Number(trade.take_profit)});
+        if(result){
+          const win=result==="WIN",both=(trade.side==="LONG"?Number(k[2])>=Number(trade.take_profit):Number(k[3])<=Number(trade.take_profit))&&
+            (trade.side==="LONG"?Number(k[3])<=Number(trade.stop_loss):Number(k[2])>=Number(trade.stop_loss));
+          const closeTime=Number(k[6]);
+          outcome={status:result,exit_price:win?trade.take_profit:trade.stop_loss,exit_at:new Date(closeTime).toISOString(),
+            exit_reason:both?"BOTH_HIT_SAME_CANDLE":win?"TAKE_PROFIT":"STOP_LOSS",
+            gross_realized_r:win?Number(trade.risk_reward??2):-1,
+            gross_simulated_pnl_usd:Number(((win?Number(trade.risk_reward??2):-1)*Number(trade.simulated_risk_usd??2)).toFixed(2)),
+            duration_seconds:Math.max(0,Math.floor((closeTime-new Date(trade.signal_created_at).getTime())/1000)),
+            last_checked_at:new Date(closeTime).toISOString(),updated_at:new Date().toISOString()};
           break;
         }
       }
-      const lastCandle = relevant[relevant.length - 1];
-      let patch = outcome ?? { last_checked_at: new Date(Number(lastCandle[6])).toISOString(), updated_at: new Date().toISOString() };
-      if (outcome) {
-        const exitAt = new Date(outcome.exit_at).getTime();
-        const startAt = new Date(trade.signal_created_at).getTime();
-        const rates = Array.isArray(fundingEvents) ? fundingEvents.filter((e:any)=>Number(e.fundingTime)>=startAt&&Number(e.fundingTime)<=exitAt).map((e:any)=>Number(e.fundingRate)) : [];
-        const costs = calculateNetResult({ grossR: Number(outcome.gross_realized_r), riskUsd: Number(trade.simulated_risk_usd ?? 2), positionNotionalUsd: Number(trade.simulated_position_usd ?? (Number(trade.simulated_risk_usd ?? 2)*Number(trade.entry_price)/Math.abs(Number(trade.entry_price)-Number(trade.stop_loss)))), feeRatePerSide: Number(trade.fee_rate_per_side ?? 0.0005), slippageBpsPerSide: Math.max(1, Number(trade.entry_spread_bps ?? 2) / 2), fundingRates: rates, side: trade.side });
-        patch = { ...outcome, fees_paid_usd: Number(costs.feesUsd.toFixed(6)), slippage_cost_usd: Number(costs.slippageUsd.toFixed(6)), funding_paid_usd: Number(costs.fundingUsd.toFixed(6)), net_realized_r: Number(costs.netR.toFixed(6)), realized_r: Number(costs.netR.toFixed(6)), simulated_pnl_usd: Number(costs.netPnlUsd.toFixed(6)), net_simulated_pnl_usd: Number(costs.netPnlUsd.toFixed(6)) };
+      const last=relevant[relevant.length-1];
+      let patch:any=outcome??{last_checked_at:new Date(Number(last[6])).toISOString(),updated_at:new Date().toISOString()};
+      if(outcome){
+        const startAt=new Date(trade.signal_created_at).getTime(),exitAt=new Date(outcome.exit_at).getTime();
+        const f=resolveFunding(fundingEvents,startAt,exitAt);
+        const notional=Number(trade.simulated_position_usd??(Number(trade.simulated_risk_usd??2)*Number(trade.entry_price)/Math.abs(Number(trade.entry_price)-Number(trade.stop_loss))));
+        const feeRate=Number(trade.fee_rate_per_side??0.0005),slippageBps=Math.max(1,Number(trade.entry_spread_bps??2)/2);
+        if(!f.available){
+          patch={...outcome,funding_status:"UNAVAILABLE",fees_paid_usd:Number((notional*feeRate*2).toFixed(6)),
+            slippage_cost_usd:Number((notional*slippageBps/10000*2).toFixed(6)),funding_paid_usd:null,
+            net_realized_r:null,realized_r:null,simulated_pnl_usd:null,net_simulated_pnl_usd:null};
+        }else{
+          const cost=calculateNetResult({grossR:Number(outcome.gross_realized_r),riskUsd:Number(trade.simulated_risk_usd??2),
+            positionNotionalUsd:notional,feeRatePerSide:feeRate,slippageBpsPerSide:slippageBps,fundingRates:f.rates,side:trade.side});
+          patch={...outcome,funding_status:"AVAILABLE",fees_paid_usd:Number(cost.feesUsd.toFixed(6)),
+            slippage_cost_usd:Number(cost.slippageUsd.toFixed(6)),funding_paid_usd:Number(cost.fundingUsd.toFixed(6)),
+            net_realized_r:Number(cost.netR.toFixed(6)),realized_r:Number(cost.netR.toFixed(6)),
+            simulated_pnl_usd:Number(cost.netPnlUsd.toFixed(6)),net_simulated_pnl_usd:Number(cost.netPnlUsd.toFixed(6))};
+        }
       }
-      const { error: updateError } = await supabase.from("paper_trades").update(patch).eq("id", trade.id).eq("status", "OPEN");
-      if (updateError) { updateFailed++; console.warn("Paper-trade update deferred; it will be retried next scan", trade.id, updateError.message); continue; }
-      checked++; if (outcome) completed++;
+      const {error:updateError}=await supabase.from("paper_trades").update(patch).eq("id",trade.id).eq("status","OPEN");
+      if(updateError){updateFailed++;console.warn("Paper-trade update deferred",trade.id,updateError.message);continue;}
+      checked++;if(outcome)completed++;
     }
   }
-  return { checked, completed, update_failed: updateFailed };
+  return {checked,completed,update_failed:updateFailed};
 }
 
 async function updateOpenWatchSignals(supabase: any) {
+  const now=Date.now(),nowIso=new Date(now).toISOString();
+  const {data:expired,error:expiryError}=await supabase.from("watch_signal_outcomes").update({
+    status:"EXPIRED",exit_reason:"MAX_HOLD_24H",last_checked_at:nowIso,updated_at:nowIso
+  }).eq("status","OPEN").lte("expires_at",nowIso).select("id");
+  if(expiryError)throw expiryError;
   const {data:signals,error}=await supabase.from("watch_signal_outcomes")
-    .select("id,symbol,side,entry_price,stop_loss,take_profit,risk_reward,signal_created_at,last_checked_at,simulated_risk_usd,simulated_position_usd,entry_spread_bps,fee_rate_per_side")
+    .select("id,symbol,side,entry_price,stop_loss,take_profit,risk_reward,signal_created_at,last_checked_at,simulated_risk_usd,simulated_position_usd,entry_spread_bps,fee_rate_per_side,expires_at")
     .eq("status","OPEN").order("last_checked_at",{ascending:true}).limit(300);
   if(error)throw error;
-  if(!signals?.length)return {checked:0,completed:0,expired:0};
+  if(!signals?.length)return {checked:0,completed:0,expired:expired?.length??0};
   const groups=new Map<string,any[]>();
-  for(const signal of signals){const a=groups.get(signal.symbol)??[];a.push(signal);groups.set(signal.symbol,a);}
+  for(const x of signals){const a=groups.get(x.symbol)??[];a.push(x);groups.set(x.symbol,a);}
   let checked=0,completed=0;
-  const now=Date.now();
   for(const [symbol,group] of groups){
     const earliest=Math.min(...group.map((x:any)=>new Date(x.last_checked_at).getTime()));
     const start=Math.floor(earliest/60000)*60000+60000;
@@ -209,33 +212,38 @@ async function updateOpenWatchSignals(supabase: any) {
     const closed=candles.filter((k:any[])=>Number(k[6])<now);
     for(const signal of group){
       const from=Math.floor(new Date(signal.last_checked_at).getTime()/60000)*60000+60000;
-      const relevant=closed.filter((k:any[])=>Number(k[0])>=from);
-      if(!relevant.length)continue;
+      const relevant=closed.filter((k:any[])=>Number(k[0])>=from&&Number(k[6])<=new Date(signal.expires_at).getTime());
       let outcome:any=null;
       for(const k of relevant){
-        const high=Number(k[2]),low=Number(k[3]),closeTime=Number(k[6]);
-        const tp=signal.side==="LONG"?high>=Number(signal.take_profit):low<=Number(signal.take_profit);
-        const sl=signal.side==="LONG"?low<=Number(signal.stop_loss):high>=Number(signal.stop_loss);
-        if(tp||sl){
-          const win=tp&&!sl,both=tp&&sl;
-          outcome={status:win?"WIN":"LOSS",exit_price:win?signal.take_profit:signal.stop_loss,exit_at:new Date(closeTime).toISOString(),exit_reason:both?"BOTH_HIT_SAME_CANDLE":win?"TAKE_PROFIT":"STOP_LOSS",gross_realized_r:win?2:-1};
-          break;
+        const result=evaluatePath({side:signal.side,high:Number(k[2]),low:Number(k[3]),stop:Number(signal.stop_loss),target:Number(signal.take_profit)});
+        if(result){const win=result==="WIN",closeTime=Number(k[6]);
+          const both=(signal.side==="LONG"?Number(k[2])>=Number(signal.take_profit):Number(k[3])<=Number(signal.take_profit))&&
+            (signal.side==="LONG"?Number(k[3])<=Number(signal.stop_loss):Number(k[2])>=Number(signal.stop_loss));
+          outcome={status:result,exit_price:win?signal.take_profit:signal.stop_loss,exit_at:new Date(closeTime).toISOString(),
+            exit_reason:both?"BOTH_HIT_SAME_CANDLE":win?"TAKE_PROFIT":"STOP_LOSS",gross_realized_r:win?2:-1};break;
         }
       }
       const last=relevant[relevant.length-1];
-      let patch:any=outcome??{last_checked_at:new Date(Number(last[6])).toISOString()};
+      let patch:any=outcome??(last?{last_checked_at:new Date(Number(last[6])).toISOString(),updated_at:new Date().toISOString()}:null);
       if(outcome){
-        const exitAt=new Date(outcome.exit_at).getTime(),startAt=new Date(signal.signal_created_at).getTime();
-        const rates=Array.isArray(funding)?funding.filter((x:any)=>Number(x.fundingTime)>=startAt&&Number(x.fundingTime)<=exitAt).map((x:any)=>Number(x.fundingRate)):[];
-        const cost=calculateNetResult({grossR:outcome.gross_realized_r,riskUsd:Number(signal.simulated_risk_usd??2),positionNotionalUsd:Number(signal.simulated_position_usd??0),feeRatePerSide:Number(signal.fee_rate_per_side??0.0005),slippageBpsPerSide:Math.max(1,Number(signal.entry_spread_bps??2)/2),fundingRates:rates,side:signal.side});
-        patch={...outcome,last_checked_at:outcome.exit_at,net_realized_r:Number(cost.netR.toFixed(6)),fees_paid_usd:Number(cost.feesUsd.toFixed(6)),slippage_cost_usd:Number(cost.slippageUsd.toFixed(6)),funding_paid_usd:Number(cost.fundingUsd.toFixed(6)),net_simulated_pnl_usd:Number(cost.netPnlUsd.toFixed(6)),updated_at:new Date().toISOString()};
+        const f=resolveFunding(funding,new Date(signal.signal_created_at).getTime(),new Date(outcome.exit_at).getTime());
+        const notional=Number(signal.simulated_position_usd??0),feeRate=Number(signal.fee_rate_per_side??0.0005),slippageBps=Math.max(1,Number(signal.entry_spread_bps??2)/2);
+        if(!f.available){
+          patch={...outcome,last_checked_at:outcome.exit_at,funding_status:"UNAVAILABLE",
+            fees_paid_usd:Number((notional*feeRate*2).toFixed(6)),slippage_cost_usd:Number((notional*slippageBps/10000*2).toFixed(6)),
+            funding_paid_usd:null,net_realized_r:null,net_simulated_pnl_usd:null,updated_at:new Date().toISOString()};
+        }else{
+          const cost=calculateNetResult({grossR:Number(outcome.gross_realized_r),riskUsd:Number(signal.simulated_risk_usd??2),
+            positionNotionalUsd:notional,feeRatePerSide:feeRate,slippageBpsPerSide:slippageBps,fundingRates:f.rates,side:signal.side});
+          patch={...outcome,last_checked_at:outcome.exit_at,funding_status:"AVAILABLE",net_realized_r:Number(cost.netR.toFixed(6)),
+            fees_paid_usd:Number(cost.feesUsd.toFixed(6)),slippage_cost_usd:Number(cost.slippageUsd.toFixed(6)),
+            funding_paid_usd:Number(cost.fundingUsd.toFixed(6)),net_simulated_pnl_usd:Number(cost.netPnlUsd.toFixed(6)),updated_at:new Date().toISOString()};
+        }
       }
-      const {error:updateError}=await supabase.from("watch_signal_outcomes").update(patch).eq("id",signal.id).eq("status","OPEN");
-      if(updateError)throw updateError;
-      checked++;if(outcome)completed++;
+      if(patch){const {error:updateError}=await supabase.from("watch_signal_outcomes").update(patch).eq("id",signal.id).eq("status","OPEN");if(updateError)throw updateError;checked++;if(outcome)completed++;}
     }
   }
-  return {checked,completed};
+  return {checked,completed,expired:expired?.length??0};
 }
 
 Deno.serve(async(req)=>{
