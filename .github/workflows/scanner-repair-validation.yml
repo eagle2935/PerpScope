@@ -1,0 +1,63 @@
+name: PerpScope scanner repair validation
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "supabase/functions/scan-binance-perpetuals/**"
+      - "supabase/migrations/**"
+      - "supabase/tests/**"
+      - ".github/workflows/scanner-repair-validation.yml"
+  push:
+    branches: [v1-scanner-repair-lab]
+    paths:
+      - "supabase/functions/scan-binance-perpetuals/**"
+      - "supabase/migrations/**"
+      - "supabase/tests/**"
+      - ".github/workflows/scanner-repair-validation.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: perpscope_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d perpscope_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: perpscope_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Unit tests
+        run: node --experimental-strip-types --test supabase/functions/scan-binance-perpetuals/repair-model.test.ts
+      - name: Edge Function type check
+        run: deno check supabase/functions/scan-binance-perpetuals/index.ts
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - name: Build disposable schema
+        run: psql -v ON_ERROR_STOP=1 -f supabase/tests/scanner-repair-fixture.sql
+      - name: Apply repair migration to disposable database
+        run: psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261202000100_perpscope_scanner_repair.sql
+      - name: Test idempotency and lifecycle database logic
+        run: psql -v ON_ERROR_STOP=1 -f supabase/tests/scanner-repair-integration.sql
+      - name: Race concurrent trade creation sessions
+        run: bash supabase/tests/scanner-repair-concurrency.sh
