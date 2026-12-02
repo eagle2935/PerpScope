@@ -1,5 +1,6 @@
 -- Minimal disposable schema matching the production columns used by the repair migration.
 create extension if not exists pgcrypto;
+do $ begin\n  create role anon;\nexception when duplicate_object then null; end $;\ndo $ begin\n  create role authenticated;\nexception when duplicate_object then null; end $;\ndo $ begin\n  create role service_role;\nexception when duplicate_object then null; end $;
 create table public.scan_runs (
  id uuid primary key default gen_random_uuid(),
  started_at timestamptz not null default now(),
