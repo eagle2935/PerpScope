@@ -27,8 +27,11 @@ export function calculateNetResult(x:CostInputs) {
 }
 export function resolveFunding(events:unknown, startMs:number, endMs:number):{available:boolean;rates:number[]} {
   if(!Array.isArray(events)||!Number.isFinite(startMs)||!Number.isFinite(endMs)||endMs<startMs) return {available:false,rates:[]};
-  const relevant=events.filter((e:any)=>Number.isFinite(Number(e?.fundingTime))&&Number(e.fundingTime)>=startMs&&Number(e.fundingTime)<=endMs);
-  if(relevant.some((e:any)=>!Number.isFinite(Number(e?.fundingRate)))) return {available:false,rates:[]};
+  // Reject malformed rows anywhere in the response. Silently dropping a bad
+  // settlement can understate costs, so the entire sample becomes unavailable.
+  if(events.some((e:any)=>!Number.isFinite(Number(e?.fundingTime))||!Number.isFinite(Number(e?.fundingRate))))
+    return {available:false,rates:[]};
+  const relevant=events.filter((e:any)=>Number(e.fundingTime)>=startMs&&Number(e.fundingTime)<=endMs);
   return {available:true,rates:relevant.map((e:any)=>Number(e.fundingRate))};
 }
 export function evaluatePath(input:{side:Direction;high:number;low:number;stop:number;target:number}):"WIN"|"LOSS"|null {
