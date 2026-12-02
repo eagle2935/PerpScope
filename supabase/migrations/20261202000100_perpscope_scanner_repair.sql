@@ -1,7 +1,8 @@
 -- Additive scanner repair schema. No historical rows are deleted or rewritten.
 alter table public.trade_candidates
   add column if not exists setup_identity_key text,
-  add column if not exists entry_spread_bps numeric;
+  add column if not exists entry_spread_bps numeric,
+  add column if not exists watch_side text check (watch_side in ('LONG','SHORT'));
 
 alter table public.paper_trades
   add column if not exists setup_identity_key text,
@@ -15,8 +16,9 @@ alter table public.paper_trades
   add column if not exists net_realized_r numeric,
   add column if not exists net_simulated_pnl_usd numeric;
 
-create unique index if not exists paper_trades_setup_identity_key_uidx
-  on public.paper_trades (setup_identity_key) where setup_identity_key is not null;
+drop index if exists public.paper_trades_setup_identity_key_uidx;
+create unique index paper_trades_setup_identity_key_uidx
+  on public.paper_trades (setup_identity_key);
 create index if not exists trade_candidates_setup_identity_key_idx
   on public.trade_candidates (setup_identity_key) where setup_identity_key is not null;
 
