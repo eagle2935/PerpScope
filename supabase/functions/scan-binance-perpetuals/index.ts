@@ -89,8 +89,11 @@ async function optional(path:string) {
 async function fetchMinuteCandles(symbol:string,startMs:number,endMs:number,maxPages=12):Promise<any[]|null> {
   let cursor=startMs;
   const all:any[]=[];
-  for(let page=0;page<maxPages&&cursor<=endMs;page++){
-    const batch=await optional(`/fapi/v1/klines?symbol=${symbol}&interval=1m&startTime=${cursor}&endTime=${endMs}&limit=1000`);
+  // Process bounded windows. A trade older than the API page budget must still
+  // advance through history over successive scans instead of remaining stuck.
+  const windowEndMs=Math.min(endMs,startMs+maxPages*1000*60000-1);
+  for(let page=0;page<maxPages&&cursor<=windowEndMs;page++){
+    const batch=await optional(`/fapi/v1/klines?symbol=${symbol}&interval=1m&startTime=${cursor}&endTime=${windowEndMs}&limit=1000`);
     if(!Array.isArray(batch))return null;
     // An empty or shifted page is not proof of a complete price path.
     if(batch.length===0)return null;
@@ -105,11 +108,11 @@ async function fetchMinuteCandles(symbol:string,startMs:number,endMs:number,maxP
     }
     all.push(...batch);
     if(batch.length<1000)break;
-    if(page===maxPages-1&&cursor<=endMs)return null;
+    if(page===maxPages-1&&cursor<=windowEndMs)return null;
   }
   // Require continuous coverage through the latest fully closed minute.
   // Otherwise do not advance last_checked_at or infer an outcome/expiry.
-  const expectedLastClose=Math.floor(endMs/60000)*60000-1;
+  const expectedLastClose=Math.floor(windowEndMs/60000)*60000-1;
   if(!all.length||Number(all[all.length-1][6])<expectedLastClose)return null;
   return all;
 }
