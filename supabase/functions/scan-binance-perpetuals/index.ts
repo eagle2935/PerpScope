@@ -189,15 +189,11 @@ async function updateOpenPaperTrades(supabase: any) {
 
 async function updateOpenWatchSignals(supabase: any) {
   const now=Date.now(),nowIso=new Date(now).toISOString();
-  const {data:expired,error:expiryError}=await supabase.from("watch_signal_outcomes").update({
-    status:"EXPIRED",exit_reason:"MAX_HOLD_24H",last_checked_at:nowIso,updated_at:nowIso
-  }).eq("status","OPEN").lte("expires_at",nowIso).select("id");
-  if(expiryError)throw expiryError;
   const {data:signals,error}=await supabase.from("watch_signal_outcomes")
     .select("id,symbol,side,entry_price,stop_loss,take_profit,risk_reward,signal_created_at,last_checked_at,simulated_risk_usd,simulated_position_usd,entry_spread_bps,fee_rate_per_side,expires_at")
     .eq("status","OPEN").order("last_checked_at",{ascending:true}).limit(300);
   if(error)throw error;
-  if(!signals?.length)return {checked:0,completed:0,expired:expired?.length??0};
+  if(!signals?.length)return {checked:0,completed:0,expired:0};
   const groups=new Map<string,any[]>();
   for(const x of signals){const a=groups.get(x.symbol)??[];a.push(x);groups.set(x.symbol,a);}
   let checked=0,completed=0;
@@ -224,7 +220,8 @@ async function updateOpenWatchSignals(supabase: any) {
         }
       }
       const last=relevant[relevant.length-1];
-      let patch:any=outcome??(last?{last_checked_at:new Date(Number(last[6])).toISOString(),updated_at:new Date().toISOString()}:null);
+      const expiredNow=now>=new Date(signal.expires_at).getTime();
+      let patch:any=outcome??(last?{last_checked_at:new Date(Number(last[6])).toISOString(),updated_at:new Date().toISOString()}:expiredNow?{status:"EXPIRED",exit_reason:"MAX_HOLD_24H",last_checked_at:new Date(signal.expires_at).toISOString(),updated_at:new Date().toISOString()}:null);
       if(outcome){
         const f=resolveFunding(funding,new Date(signal.signal_created_at).getTime(),new Date(outcome.exit_at).getTime());
         const notional=Number(signal.simulated_position_usd??0),feeRate=Number(signal.fee_rate_per_side??0.0005),slippageBps=Math.max(1,Number(signal.entry_spread_bps??2)/2);
@@ -240,10 +237,10 @@ async function updateOpenWatchSignals(supabase: any) {
             funding_paid_usd:Number(cost.fundingUsd.toFixed(6)),net_simulated_pnl_usd:Number(cost.netPnlUsd.toFixed(6)),updated_at:new Date().toISOString()};
         }
       }
-      if(patch){const {error:updateError}=await supabase.from("watch_signal_outcomes").update(patch).eq("id",signal.id).eq("status","OPEN");if(updateError)throw updateError;checked++;if(outcome)completed++;}
+      if(patch){const {error:updateError}=await supabase.from("watch_signal_outcomes").update(patch).eq("id",signal.id).eq("status","OPEN");if(updateError)throw updateError;checked++;if(outcome)completed++;if(patch.status==="EXPIRED")expired++;}
     }
   }
-  return {checked,completed,expired:expired?.length??0};
+  return {checked,completed,expired};
 }
 
 Deno.serve(async(req)=>{
