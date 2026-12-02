@@ -188,6 +188,56 @@ async function updateOpenPaperTrades(supabase: any) {
   return { checked, completed, update_failed: updateFailed };
 }
 
+async function updateOpenWatchSignals(supabase: any) {
+  const {data:signals,error}=await supabase.from("watch_signal_outcomes")
+    .select("id,symbol,side,entry_price,stop_loss,take_profit,risk_reward,signal_created_at,last_checked_at,simulated_risk_usd,simulated_position_usd,entry_spread_bps,fee_rate_per_side")
+    .eq("status","OPEN").order("last_checked_at",{ascending:true}).limit(300);
+  if(error)throw error;
+  if(!signals?.length)return {checked:0,completed:0};
+  const groups=new Map<string,any[]>();
+  for(const signal of signals){const a=groups.get(signal.symbol)??[];a.push(signal);groups.set(signal.symbol,a);}
+  let checked=0,completed=0;
+  const now=Date.now();
+  for(const [symbol,group] of groups){
+    const earliest=Math.min(...group.map((x:any)=>new Date(x.last_checked_at).getTime()));
+    const start=Math.floor(earliest/60000)*60000+60000;
+    const [candles,funding]=await Promise.all([
+      optional(`/fapi/v1/klines?symbol=${symbol}&interval=1m&startTime=${start}&limit=1000`),
+      optional(`/fapi/v1/fundingRate?symbol=${symbol}&startTime=${earliest}&endTime=${now}&limit=1000`)
+    ]);
+    if(!Array.isArray(candles)||!candles.length)continue;
+    const closed=candles.filter((k:any[])=>Number(k[6])<now);
+    for(const signal of group){
+      const from=Math.floor(new Date(signal.last_checked_at).getTime()/60000)*60000+60000;
+      const relevant=closed.filter((k:any[])=>Number(k[0])>=from);
+      if(!relevant.length)continue;
+      let outcome:any=null;
+      for(const k of relevant){
+        const high=Number(k[2]),low=Number(k[3]),closeTime=Number(k[6]);
+        const tp=signal.side==="LONG"?high>=Number(signal.take_profit):low<=Number(signal.take_profit);
+        const sl=signal.side==="LONG"?low<=Number(signal.stop_loss):high>=Number(signal.stop_loss);
+        if(tp||sl){
+          const win=tp&&!sl,both=tp&&sl;
+          outcome={status:win?"WIN":"LOSS",exit_price:win?signal.take_profit:signal.stop_loss,exit_at:new Date(closeTime).toISOString(),exit_reason:both?"BOTH_HIT_SAME_CANDLE":win?"TAKE_PROFIT":"STOP_LOSS",gross_realized_r:win?2:-1};
+          break;
+        }
+      }
+      const last=relevant[relevant.length-1];
+      let patch:any=outcome??{last_checked_at:new Date(Number(last[6])).toISOString()};
+      if(outcome){
+        const exitAt=new Date(outcome.exit_at).getTime(),startAt=new Date(signal.signal_created_at).getTime();
+        const rates=Array.isArray(funding)?funding.filter((x:any)=>Number(x.fundingTime)>=startAt&&Number(x.fundingTime)<=exitAt).map((x:any)=>Number(x.fundingRate)):[];
+        const cost=calculateNetResult({grossR:outcome.gross_realized_r,riskUsd:Number(signal.simulated_risk_usd??2),positionNotionalUsd:Number(signal.simulated_position_usd??0),feeRatePerSide:Number(signal.fee_rate_per_side??0.0005),slippageBpsPerSide:Math.max(1,Number(signal.entry_spread_bps??2)/2),fundingRates:rates,side:signal.side});
+        patch={...outcome,last_checked_at:outcome.exit_at,net_realized_r:Number(cost.netR.toFixed(6)),fees_paid_usd:Number(cost.feesUsd.toFixed(6)),slippage_cost_usd:Number(cost.slippageUsd.toFixed(6)),funding_paid_usd:Number(cost.fundingUsd.toFixed(6)),net_simulated_pnl_usd:Number(cost.netPnlUsd.toFixed(6)),updated_at:new Date().toISOString()};
+      }
+      const {error:updateError}=await supabase.from("watch_signal_outcomes").update(patch).eq("id",signal.id).eq("status","OPEN");
+      if(updateError)throw updateError;
+      checked++;if(outcome)completed++;
+    }
+  }
+  return {checked,completed};
+}
+
 Deno.serve(async(req)=>{
   if(req.method==="OPTIONS")return new Response("ok",{headers:cors});
   if(req.method!=="POST")return json({error:"POST required"},405);
@@ -206,6 +256,7 @@ Deno.serve(async(req)=>{
   try {
     // Check exits before the slower market-wide scan so paper trades are updated first.
     const paperTradeUpdates = await updateOpenPaperTrades(supabase);
+    const watchUpdates = await updateOpenWatchSignals(supabase);
     const [exchangeInfo,tickers,premiums]=await Promise.all([
       get("/fapi/v1/exchangeInfo"),get("/fapi/v1/ticker/24hr"),get("/fapi/v1/premiumIndex")
     ]);
@@ -323,7 +374,7 @@ Deno.serve(async(req)=>{
       watchTracked=watchInserted?.length??0;
     }
     await supabase.from("scan_runs").update({status:"completed",completed_at:new Date().toISOString(),symbols_scanned:rows.length}).eq("id",run.id);
-    return json({ok:true,scan_id:run.id,symbols_scanned:rows.length,detailed_analyses:analyses.length,validated_setups:candidates.filter(x=>x.side!=="WATCH").length,paper_trades_created:paperTradesCreated,watch_setups_tracked:watchTracked,paper_trades_checked:paperTradeUpdates.checked,paper_trades_completed:paperTradeUpdates.completed,paper_trade_updates_deferred:paperTradeUpdates.update_failed,liquidations:"Not stored by the scanner; public all-market WebSocket is shown live in dashboard while open.",note:"Paper trades are tracked from generated LONG/SHORT signals only. WATCH rows are excluded. A 1m candle touching both TP and SL is conservatively counted as a LOSS. No real orders are placed."});
+    return json({ok:true,scan_id:run.id,symbols_scanned:rows.length,detailed_analyses:analyses.length,validated_setups:candidates.filter(x=>x.side!=="WATCH").length,paper_trades_created:paperTradesCreated,watch_setups_tracked:watchTracked,watch_signals_checked:watchUpdates.checked,watch_signals_completed:watchUpdates.completed,paper_trades_checked:paperTradeUpdates.checked,paper_trades_completed:paperTradeUpdates.completed,paper_trade_updates_deferred:paperTradeUpdates.update_failed,liquidations:"Not stored by the scanner; public all-market WebSocket is shown live in dashboard while open.",note:"Paper trades are tracked from generated LONG/SHORT signals only. WATCH rows are excluded. A 1m candle touching both TP and SL is conservatively counted as a LOSS. No real orders are placed."});
   }catch(error){
     const message=error instanceof Error?error.message:JSON.stringify(error);
     await supabase.from("scan_runs").update({status:"failed",completed_at:new Date().toISOString(),error_message:message}).eq("id",run.id);
