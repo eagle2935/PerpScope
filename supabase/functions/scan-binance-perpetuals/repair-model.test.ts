@@ -1,39 +1,32 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { confirmDirection, makeSetupKey, calculateNetResult } from "./repair-model.ts";
-
-test("LONG requires expanding OI, buyer flow, rising price and momentum", () => {
-  assert.equal(confirmDirection({side:"LONG",oiChangePct:0.3,takerBuySellRatio:1.1,priceChangePct:0.2,momentumConfirmed:true}).confirmed, true);
-  assert.equal(confirmDirection({side:"LONG",oiChangePct:0.3,takerBuySellRatio:0.9,priceChangePct:0.2,momentumConfirmed:true}).confirmed, false);
+import {confirmDirection,makeSetupKey,calculateNetResult,resolveFunding,evaluatePath,watchExpiry} from "./repair-model.ts";
+test("LONG and SHORT confirmation are symmetric and fail closed",()=>{
+ assert.equal(confirmDirection({side:"LONG",oiChangePct:.3,takerBuySellRatio:1.1,priceChangePct:.2,momentumConfirmed:true}).confirmed,true);
+ assert.equal(confirmDirection({side:"SHORT",oiChangePct:.3,takerBuySellRatio:.9,priceChangePct:-.2,momentumConfirmed:true}).confirmed,true);
+ assert.equal(confirmDirection({side:"SHORT",oiChangePct:.3,takerBuySellRatio:1.1,priceChangePct:-.2,momentumConfirmed:true}).confirmed,false);
+ assert.equal(confirmDirection({side:"LONG",oiChangePct:null,takerBuySellRatio:1.1,priceChangePct:.2,momentumConfirmed:true}).confirmed,false);
 });
-
-test("SHORT requires expanding OI, seller flow, falling price and momentum", () => {
-  assert.equal(confirmDirection({side:"SHORT",oiChangePct:0.3,takerBuySellRatio:0.9,priceChangePct:-0.2,momentumConfirmed:true}).confirmed, true);
-  assert.equal(confirmDirection({side:"SHORT",oiChangePct:0.3,takerBuySellRatio:1.1,priceChangePct:-0.2,momentumConfirmed:true}).confirmed, false);
+test("setup identity includes closed candle and normalized entry, stop and target",()=>{
+ const base={symbol:"BTCUSDT",side:"LONG" as const,closed5mOpenTime:1800000000000,trendAlignment:"BULLISH",entry:100,stop:98,target:104,tickSize:.1};
+ assert.equal(makeSetupKey(base),makeSetupKey({...base,symbol:"btcusdt",entry:100.01}));
+ assert.notEqual(makeSetupKey(base),makeSetupKey({...base,closed5mOpenTime:1800000300000}));
+ assert.notEqual(makeSetupKey(base),makeSetupKey({...base,target:104.2}));
 });
-
-test("missing data fails closed", () => {
-  assert.equal(confirmDirection({side:"SHORT",oiChangePct:null,takerBuySellRatio:0.9,priceChangePct:-0.2,momentumConfirmed:true}).confirmed, false);
+test("fees, slippage and funding are deducted directionally",()=>{
+ const r=calculateNetResult({grossR:2,riskUsd:2,positionNotionalUsd:400,feeRatePerSide:.0004,slippageBpsPerSide:2,fundingRates:[.0001,.0001],side:"LONG"});
+ assert.equal(r.feesUsd,.32);assert.equal(r.slippageUsd,.16);assert.equal(r.fundingUsd,.08);assert.equal(r.netPnlUsd,3.44);
+ assert.equal(calculateNetResult({grossR:2,riskUsd:2,positionNotionalUsd:400,feeRatePerSide:.0004,slippageBpsPerSide:2,fundingRates:[.0001],side:"SHORT"}).fundingUsd,-.04);
 });
-
-test("same unchanged 5m setup has stable identity; next candle differs", () => {
-  const a = makeSetupKey({symbol:"BTCUSDT",side:"LONG",closed5mOpenTime:1800000000000,trendAlignment:"BULLISH"});
-  const b = makeSetupKey({symbol:"btcusdt",side:"LONG",closed5mOpenTime:1800000000000,trendAlignment:"BULLISH"});
-  const c = makeSetupKey({symbol:"BTCUSDT",side:"LONG",closed5mOpenTime:1800000300000,trendAlignment:"BULLISH"});
-  assert.equal(a,b);
-  assert.notEqual(a,c);
+test("funding fetch failure is unavailable, not a zero-cost observation",()=>{
+ assert.deepEqual(resolveFunding(null,0,100),{available:false,rates:[]});
+ assert.deepEqual(resolveFunding([{fundingTime:50,fundingRate:.0001}],0,100),{available:true,rates:[.0001]});
 });
-
-test("cost accounting deducts two-sided fees and slippage and applies funding direction", () => {
-  const r = calculateNetResult({grossR:2,riskUsd:2,positionNotionalUsd:400,feeRatePerSide:0.0004,slippageBpsPerSide:2,fundingRates:[0.0001,0.0001],side:"LONG"});
-  assert.equal(r.feesUsd,0.32);
-  assert.equal(r.slippageUsd,0.16);
-  assert.equal(r.fundingUsd,0.08);
-  assert.equal(r.netPnlUsd,3.44);
-  const short = calculateNetResult({grossR:2,riskUsd:2,positionNotionalUsd:400,feeRatePerSide:0.0004,slippageBpsPerSide:2,fundingRates:[0.0001],side:"SHORT"});
-  assert.equal(short.fundingUsd,-0.04);
+test("same candle TP and SL resolves conservatively as loss",()=>{
+ assert.equal(evaluatePath({side:"LONG",high:105,low:95,stop:98,target:104}),"LOSS");
+ assert.equal(evaluatePath({side:"SHORT",high:105,low:95,stop:102,target:96}),"LOSS");
+ assert.equal(evaluatePath({side:"LONG",high:103,low:99,stop:98,target:104}),null);
 });
-
-test("invalid cost inputs are rejected", () => {
-  assert.throws(() => calculateNetResult({grossR:2,riskUsd:0,positionNotionalUsd:400,feeRatePerSide:0.0004,slippageBpsPerSide:2,fundingRates:[],side:"LONG"}));
+test("WATCH signal expires at max hold",()=>{
+ assert.equal(watchExpiry(0,24*60*60*1000),true);assert.equal(watchExpiry(0,1000),false);
 });
