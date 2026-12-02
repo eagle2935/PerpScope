@@ -288,11 +288,14 @@ Deno.serve(async(req)=>{
         if (!dataComplete) reasons.push("Required market data incomplete");
         if (!spreadConfirmed) reasons.push("Spread filter failed or unavailable");
         const quality=dataComplete?"complete":"partial";
-        const setupIdentityKey = setup && Array.isArray(k5) && k5.length >= 2
-          ? makeSetupKey({symbol,side:side as "LONG"|"SHORT",closed5mOpenTime:Number(k5[k5.length-2][0]),trendAlignment:alignment})
+        const watchSide = alignment==="BULLISH" ? "LONG" : alignment==="BEARISH" ? "SHORT" : null;
+        const watchSetup = side==="WATCH" && score>=70 && watchSide ? riskSetup(watchSide,price,atr15) : null;
+        const identitySide = side==="WATCH" ? (watchSetup ? watchSide : null) : side;
+        const setupIdentityKey = identitySide && Array.isArray(k5) && k5.length >= 2
+          ? makeSetupKey({symbol,side:identitySide as "LONG"|"SHORT",closed5mOpenTime:Number(k5[k5.length-2][0]),trendAlignment:alignment})
           : null;
         const analysis={scan_id:run.id,symbol, timeframe_data:tf,orderbook_imbalance:book?.imbalance??null,orderbook_bid_usd:book?.bidUsd??null,orderbook_ask_usd:book?.askUsd??null,spread_bps:book?.spreadBps??null,open_interest_usd:oiNew,open_interest_change_pct:oiChange,taker_buy_sell_ratio:takerRatio,liquidation_buy_usd:null,liquidation_sell_usd:null,liquidation_source:"live_public_websocket_in_dashboard_only",data_quality:quality,trend_alignment:alignment,signal_side:side,signal_score:score,risk_reward:setup?.rr??null,entry_price:setup?.entry??null,stop_loss:setup?.stop??null,take_profit:setup?.target??null,reasons};
-        return {analysis,candidate:{scan_id:run.id,symbol,side,score,entry_price:setup?.entry??price,take_profit:setup?.target??null,stop_loss:setup?.stop??null,reasons,risk_reward:setup?.rr??null,confidence_label:score>=85?"HIGH":score>=70?"MEDIUM":"LOW",validation_status:side==="WATCH"?"WATCH_ONLY":"RISK_CHECKED_NOT_EXECUTED",setup_identity_key:setupIdentityKey,entry_spread_bps:book?.spreadBps??null}};
+        return {analysis,candidate:{scan_id:run.id,symbol,side,score,entry_price:setup?.entry??watchSetup?.entry??price,take_profit:setup?.target??watchSetup?.target??null,stop_loss:setup?.stop??watchSetup?.stop??null,reasons,risk_reward:setup?.rr??watchSetup?.rr??null,confidence_label:score>=85?"HIGH":score>=70?"MEDIUM":"LOW",validation_status:side==="WATCH"?"WATCH_ONLY":"RISK_CHECKED_NOT_EXECUTED",setup_identity_key:setupIdentityKey,entry_spread_bps:book?.spreadBps??null,watch_side:side==="WATCH"?watchSide:null}};
       }));
       for(const x of result){analyses.push(x.analysis);candidates.push(x.candidate);}
     }
@@ -306,8 +309,21 @@ Deno.serve(async(req)=>{
     ]);
     if(snapRes.error)throw snapRes.error;if(candRes.error)throw candRes.error;if(analysisRes.error)throw analysisRes.error;
     const paperTradesCreated = await createPaperTrades(supabase, run.id);
+    const watchRecords = candidates.filter((c:any)=>c.side==="WATCH"&&c.score>=70&&c.setup_identity_key&&c.watch_side&&c.stop_loss!==null&&c.take_profit!==null).map((c:any)=>({
+      scan_id:c.scan_id,symbol:c.symbol,side:c.watch_side,setup_identity_key:c.setup_identity_key,
+      entry_price:c.entry_price,stop_loss:c.stop_loss,take_profit:c.take_profit,risk_reward:2,
+      signal_created_at:new Date().toISOString(),last_checked_at:new Date().toISOString(),
+      simulated_risk_usd:2,simulated_position_usd:Number((2*Number(c.entry_price)/Math.abs(Number(c.entry_price)-Number(c.stop_loss))).toFixed(2)),
+      entry_spread_bps:c.entry_spread_bps,fee_rate_per_side:Number(Deno.env.get("SCANNER_TAKER_FEE_RATE")??"0.0005")
+    }));
+    let watchTracked = 0;
+    if(watchRecords.length){
+      const {data:watchInserted,error:watchError}=await supabase.from("watch_signal_outcomes").upsert(watchRecords,{onConflict:"setup_identity_key",ignoreDuplicates:true}).select("id");
+      if(watchError)throw watchError;
+      watchTracked=watchInserted?.length??0;
+    }
     await supabase.from("scan_runs").update({status:"completed",completed_at:new Date().toISOString(),symbols_scanned:rows.length}).eq("id",run.id);
-    return json({ok:true,scan_id:run.id,symbols_scanned:rows.length,detailed_analyses:analyses.length,validated_setups:candidates.filter(x=>x.side!=="WATCH").length,paper_trades_created:paperTradesCreated,paper_trades_checked:paperTradeUpdates.checked,paper_trades_completed:paperTradeUpdates.completed,paper_trade_updates_deferred:paperTradeUpdates.update_failed,liquidations:"Not stored by the scanner; public all-market WebSocket is shown live in dashboard while open.",note:"Paper trades are tracked from generated LONG/SHORT signals only. WATCH rows are excluded. A 1m candle touching both TP and SL is conservatively counted as a LOSS. No real orders are placed."});
+    return json({ok:true,scan_id:run.id,symbols_scanned:rows.length,detailed_analyses:analyses.length,validated_setups:candidates.filter(x=>x.side!=="WATCH").length,paper_trades_created:paperTradesCreated,watch_setups_tracked:watchTracked,paper_trades_checked:paperTradeUpdates.checked,paper_trades_completed:paperTradeUpdates.completed,paper_trade_updates_deferred:paperTradeUpdates.update_failed,liquidations:"Not stored by the scanner; public all-market WebSocket is shown live in dashboard while open.",note:"Paper trades are tracked from generated LONG/SHORT signals only. WATCH rows are excluded. A 1m candle touching both TP and SL is conservatively counted as a LOSS. No real orders are placed."});
   }catch(error){
     const message=error instanceof Error?error.message:JSON.stringify(error);
     await supabase.from("scan_runs").update({status:"failed",completed_at:new Date().toISOString(),error_message:message}).eq("id",run.id);
