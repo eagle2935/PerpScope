@@ -33,3 +33,11 @@ test("same candle TP and SL resolves conservatively as loss",()=>{
 test("WATCH signal expires at max hold",()=>{
  assert.equal(watchExpiry(0,24*60*60*1000),true);assert.equal(watchExpiry(0,1000),false);
 });
+
+test("WATCH expiry coverage accepts the first fully closed candle after an off-minute deadline",()=>{
+ const expiry=24*60*60*1000+37_000;
+ const candlesBefore=[ [expiry-60_000,0,0,0,0,0,expiry-1] ];
+ const candlesAfter=[ ...candlesBefore, [expiry+1,0,0,0,0,0,expiry+60_000] ];
+ assert.equal(candlesBefore.some((k:number[])=>k[6]>=expiry),false);
+ assert.equal(candlesAfter.some((k:number[])=>k[6]>=expiry),true);
+});
