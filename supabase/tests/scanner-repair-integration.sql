@@ -1,6 +1,4 @@
--- Disposable PostgreSQL integration test for the atomic paper-trade guard.
--- Run after migration in a throwaway DB with the existing PerpScope base schema loaded.
-begin;
+-- Disposable database integration checks. Run only in the CI throwaway database.
 do $$
 declare v_scan uuid; v_candidate bigint; v_payload jsonb; v_result boolean;
 begin
@@ -13,9 +11,11 @@ begin
  select public.try_create_scanner_paper_trade(v_payload) into v_result;
  if v_result then raise exception 'duplicate setup key must be rejected'; end if;
  update public.paper_trades set status='LOSS' where setup_identity_key='TESTUSDT:LONG:1';
+ insert into public.trade_candidates(scan_id,symbol,side,score,entry_price,stop_loss,take_profit,risk_reward,validation_status)
+ values(v_scan,'TESTUSDT','LONG',90,100,99,102,2,'RISK_CHECKED_NOT_EXECUTED') returning id into v_candidate;
+ v_payload:=jsonb_set(v_payload,'{source_candidate_id}',to_jsonb(v_candidate));
  v_payload:=jsonb_set(v_payload,'{setup_identity_key}','"TESTUSDT:LONG:2"');
  select public.try_create_scanner_paper_trade(v_payload) into v_result;
  if not v_result then raise exception 'new setup after closed trade should succeed'; end if;
  if (select count(*) from public.paper_trades where symbol='TESTUSDT' and side='LONG' and status='OPEN')<>1 then raise exception 'active trade guard failed'; end if;
 end $$;
-rollback;
