@@ -48,7 +48,7 @@ jobs:
         with:
           deno-version: v2.x
       - name: Unit tests
-        run: deno test --allow-read supabase/functions/scan-binance-perpetuals/repair-model.test.ts
+        run: node --experimental-strip-types --test supabase/functions/scan-binance-perpetuals/repair-model.test.ts
       - name: Edge Function type check
         run: deno check supabase/functions/scan-binance-perpetuals/index.ts
       - name: Install PostgreSQL client
