@@ -93,12 +93,39 @@ async function fetchMinuteCandles(symbol:string,startMs:number,endMs:number,maxP
     const batch=await optional(`/fapi/v1/klines?symbol=${symbol}&interval=1m&startTime=${cursor}&endTime=${endMs}&limit=1000`);
     if(!Array.isArray(batch))return null;
     if(batch.length===0)break;
-    const first=Number(batch[0]?.[0]),last=Number(batch[batch.length-1]?.[0]);
-    if(!Number.isFinite(first)||!Number.isFinite(last)||last<cursor||last<first)return null;
-    if(all.length&&first>Number(all[all.length-1][0])+60000)return null;
+    let previous:number|null=null;
+    for(const k of batch){
+      const open=Number(k?.[0]),close=Number(k?.[6]);
+      if(!Number.isFinite(open)||!Number.isFinite(close)||close<open||open<cursor||open>endMs)return null;
+      if(previous!==null&&open!==previous+60000)return null;
+      if(all.length&&open!==Number(all[all.length-1][0])+60000)return null;
+      previous=open;
+    }
     all.push(...batch);
     if(batch.length<1000)break;
-    cursor=last+60000;
+    cursor=Number(batch[batch.length-1][0])+60000;
+    if(page===maxPages-1&&cursor<=endMs)return null;
+  }
+  return all;
+}
+
+async function fetchFundingEvents(symbol:string,startMs:number,endMs:number,maxPages=20):Promise<any[]|null> {
+  let cursor=startMs;
+  const all:any[]=[];
+  for(let page=0;page<maxPages;page++){
+    const batch=await optional(`/fapi/v1/fundingRate?symbol=${symbol}&startTime=${cursor}&endTime=${endMs}&limit=1000`);
+    if(!Array.isArray(batch))return null;
+    if(batch.length===0)return all;
+    let previous=-Infinity;
+    for(const event of batch){
+      const time=Number(event?.fundingTime),rate=Number(event?.fundingRate);
+      if(!Number.isFinite(time)||!Number.isFinite(rate)||time<cursor||time>endMs||time<=previous)return null;
+      previous=time;
+    }
+    all.push(...batch);
+    if(batch.length<1000)return all;
+    cursor=Number(batch[batch.length-1].fundingTime)+1;
+    if(page===maxPages-1)return null;
   }
   return all;
 }
@@ -154,7 +181,7 @@ async function updateOpenPaperTrades(supabase: any) {
     const start=Math.floor(earliest/60000)*60000+60000;
     const [candles,fundingEvents]=await Promise.all([
       fetchMinuteCandles(symbol,start,now),
-      optional(`/fapi/v1/fundingRate?symbol=${symbol}&startTime=${earliest}&endTime=${now}&limit=1000`)
+      fetchFundingEvents(symbol,earliest,now)
     ]);
     if(!Array.isArray(candles)||!candles.length)continue;
     const closed=candles.filter((k:any[])=>Number(k[6])<now);
@@ -220,7 +247,7 @@ async function updateOpenWatchSignals(supabase: any) {
     const start=Math.floor(earliest/60000)*60000+60000;
     const [candles,funding]=await Promise.all([
       fetchMinuteCandles(symbol,start,now),
-      optional(`/fapi/v1/fundingRate?symbol=${symbol}&startTime=${earliest}&endTime=${now}&limit=1000`)
+      fetchFundingEvents(symbol,earliest,now)
     ]);
     if(!Array.isArray(candles)||!candles.length)continue;
     const closed=candles.filter((k:any[])=>Number(k[6])<now);
