@@ -85,6 +85,24 @@ async function optional(path:string) {
   try { return await get(path); }
   catch (error) { console.warn("Optional Binance data unavailable", path, error); return null; }
 }
+// Fetch minute candles in bounded pages. Binance caps each response at 1,000 rows.
+async function fetchMinuteCandles(symbol:string,startMs:number,endMs:number,maxPages=12):Promise<any[]|null> {
+  let cursor=startMs;
+  const all:any[]=[];
+  for(let page=0;page<maxPages&&cursor<=endMs;page++){
+    const batch=await optional(`/fapi/v1/klines?symbol=${symbol}&interval=1m&startTime=${cursor}&endTime=${endMs}&limit=1000`);
+    if(!Array.isArray(batch))return null;
+    if(batch.length===0)break;
+    const first=Number(batch[0]?.[0]),last=Number(batch[batch.length-1]?.[0]);
+    if(!Number.isFinite(first)||!Number.isFinite(last)||last<cursor||last<first)return null;
+    if(all.length&&first>Number(all[all.length-1][0])+60000)return null;
+    all.push(...batch);
+    if(batch.length<1000)break;
+    cursor=last+60000;
+  }
+  return all;
+}
+
 function orderbook(depth:any) {
   if(!depth?.bids?.length||!depth?.asks?.length)return null;
   const bid=depth.bids.reduce((s:any,x:any)=>s+Number(x[0])*Number(x[1]),0);
@@ -135,7 +153,7 @@ async function updateOpenPaperTrades(supabase: any) {
     const earliest=Math.min(...group.map((t:any)=>new Date(t.last_checked_at).getTime()));
     const start=Math.floor(earliest/60000)*60000+60000;
     const [candles,fundingEvents]=await Promise.all([
-      optional(`/fapi/v1/klines?symbol=${symbol}&interval=1m&startTime=${start}&limit=1000`),
+      fetchMinuteCandles(symbol,start,now),
       optional(`/fapi/v1/fundingRate?symbol=${symbol}&startTime=${earliest}&endTime=${now}&limit=1000`)
     ]);
     if(!Array.isArray(candles)||!candles.length)continue;
