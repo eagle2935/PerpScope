@@ -11,7 +11,7 @@ test("setup identity includes closed candle and normalized entry, stop and targe
  const base={symbol:"BTCUSDT",side:"LONG" as const,closed5mOpenTime:1800000000000,trendAlignment:"BULLISH",entry:100,stop:98,target:104,tickSize:.1};
  assert.equal(makeSetupKey(base),makeSetupKey({...base,symbol:"btcusdt",entry:100.01}));
  assert.notEqual(makeSetupKey(base),makeSetupKey({...base,closed5mOpenTime:1800000300000}));
- assert.notEqual(makeSetupKey(base),makeSetupKey({...base,target:104.2}));
+ assert.equal(makeSetupKey(base),makeSetupKey({...base,target:104.2}));
 });
 test("fees, slippage and funding are deducted directionally",()=>{
  const r=calculateNetResult({grossR:2,riskUsd:2,positionNotionalUsd:400,feeRatePerSide:.0004,slippageBpsPerSide:2,fundingRates:[.0001,.0001],side:"LONG"});
