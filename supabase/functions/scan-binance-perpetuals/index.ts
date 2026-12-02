@@ -1,6 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.0";
 import { riskSetup } from "./risk-model.ts";
+import { confirmDirection, makeSetupKey } from "./repair-model.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -48,7 +49,9 @@ function indicators(raw: any[]) {
   const hist=macdLine!==null&&signal!==null?macdLine-signal:null;
   const last=closes.at(-1)??null;
   const trend=e20!==null&&e50!==null&&last!==null?(last>e20&&e20>e50?"BULLISH":last<e20&&e20<e50?"BEARISH":"NEUTRAL"):"UNAVAILABLE";
-  return {close:last,ema20:e20,ema50:e50,rsi14:rsi(closes),macd:macdLine,macd_signal:signal,macd_histogram:hist,atr14:atr(closed),trend,candles:closed.length};
+  const prior=closes.length>1?closes[closes.length-2]:null;
+  const priceChangePct=prior!==null&&prior!==0&&last!==null?(last-prior)/prior*100:null;
+  return {close:last,ema20:e20,ema50:e50,rsi14:rsi(closes),macd:macdLine,macd_signal:signal,macd_histogram:hist,atr14:atr(closed),trend,candles:closed.length,priceChangePct};
 }
 async function get(path:string) {
   let lastError: unknown;
@@ -96,7 +99,7 @@ function orderbook(depth:any) {
 async function createPaperTrades(supabase: any, scanId: string) {
   const { data: candidates, error } = await supabase
     .from("trade_candidates")
-    .select("id,scan_id,symbol,side,score,confidence_label,entry_price,stop_loss,take_profit,risk_reward,created_at")
+    .select("id,scan_id,symbol,side,score,confidence_label,entry_price,stop_loss,take_profit,risk_reward,created_at,setup_identity_key,entry_spread_bps")
     .eq("scan_id", scanId)
     .in("side", ["LONG", "SHORT"])
     .not("stop_loss", "is", null)
@@ -110,7 +113,7 @@ async function createPaperTrades(supabase: any, scanId: string) {
       && Number.isFinite(target) && Number.isFinite(rr) && Math.abs(rr - 2) <= 0.01
       && (c.side === "LONG" ? stop < entry && target > entry : stop > entry && target < entry);
   }).map((c: any) => ({
-    source_candidate_id: c.id, scan_id: c.scan_id, symbol: c.symbol, side: c.side,
+    source_candidate_id: c.id, scan_id: c.scan_id, symbol: c.symbol, side: c.side, setup_identity_key: c.setup_identity_key, entry_spread_bps: c.entry_spread_bps, fee_rate_per_side: Number(Deno.env.get("SCANNER_TAKER_FEE_RATE") ?? "0.0005"),
     score: c.score, confidence_label: c.confidence_label, entry_price: c.entry_price,
     simulated_account_usd: 200, simulated_risk_usd: 2,
     simulated_position_usd: Number(c.entry_price)>0 ? Number((2*Number(c.entry_price)/Math.abs(Number(c.entry_price)-Number(c.stop_loss))).toFixed(2)) : null,
@@ -119,14 +122,14 @@ async function createPaperTrades(supabase: any, scanId: string) {
   }));
   if (!records.length) return 0;
   const { data, error: insertError } = await supabase.from("paper_trades")
-    .upsert(records, { onConflict: "source_candidate_id", ignoreDuplicates: true }).select("id");
+    .upsert(records, { onConflict: "setup_identity_key", ignoreDuplicates: true }).select("id");
   if (insertError) throw insertError;
   return data?.length ?? 0;
 }
 
 async function updateOpenPaperTrades(supabase: any) {
   const { data: trades, error } = await supabase.from("paper_trades")
-    .select("id,symbol,side,entry_price,stop_loss,take_profit,risk_reward,signal_created_at,last_checked_at,cycle_number")
+    .select("id,symbol,side,entry_price,stop_loss,take_profit,risk_reward,signal_created_at,last_checked_at,cycle_number,simulated_position_usd,simulated_risk_usd,entry_spread_bps,fee_rate_per_side")
     .eq("status", "OPEN").order("last_checked_at", { ascending: true }).limit(500);
   if (error) throw error;
   if (!trades?.length) return { checked: 0, completed: 0 };
@@ -251,6 +254,8 @@ Deno.serve(async(req)=>{
         const longBook=!!book&&book.imbalance>=0.08,shortBook=!!book&&book.imbalance<=-0.08;
         const longTaker=takerRatio!==null&&takerRatio>=1.03,shortTaker=takerRatio!==null&&takerRatio<=0.97;
         const oiConfirmed=oiChange!==null&&oiChange>=0.15;
+        const directionCheckLong=confirmDirection({side:"LONG",oiChangePct:oiChange,takerBuySellRatio:takerRatio,priceChangePct:m5?.priceChangePct??null,momentumConfirmed:momentumLong});
+        const directionCheckShort=confirmDirection({side:"SHORT",oiChangePct:oiChange,takerBuySellRatio:takerRatio,priceChangePct:m5?.priceChangePct??null,momentumConfirmed:momentumShort});
         const oiShortConfirmed=oiChange!==null&&oiChange>=0.15;
         const spreadConfirmed=!!book&&book.spreadBps!==null&&book.spreadBps<=5;
         const dataComplete=!!m5&&!!m15&&!!tf["1h"]&&!!tf["4h"]&&!!book&&!!oiHist?.length&&!!taker?.length;
@@ -265,19 +270,22 @@ Deno.serve(async(req)=>{
         if((alignment==="BULLISH"&&longTaker)||(alignment==="BEARISH"&&shortTaker)){score+=10;reasons.push("Taker flow confirms direction");}
         if(oiConfirmed){score+=10;reasons.push("Open interest increasing");}
         if(Number(t.quoteVolume)>=10_000_000){score+=5;reasons.push("High liquidity");}
-        if (alignment==="BULLISH" && momentumLong && pullbackLong && longBook && longTaker && oiConfirmed && spreadConfirmed && dataComplete) {
+        if (alignment==="BULLISH" && directionCheckLong.confirmed && pullbackLong && longBook && spreadConfirmed && dataComplete) {
           setup = riskSetup("LONG", price, atr15);
           if (setup) { side="LONG"; score+=10; reasons.push("15m pullback, liquidity and baseline 1:2 risk model validated"); }
         }
-        if (alignment==="BEARISH" && momentumShort && pullbackShort && shortBook && shortTaker && oiShortConfirmed && spreadConfirmed && dataComplete) {
+        if (alignment==="BEARISH" && directionCheckShort.confirmed && pullbackShort && shortBook && spreadConfirmed && dataComplete) {
           setup = riskSetup("SHORT", price, atr15);
           if (setup) { side="SHORT"; score+=10; reasons.push("15m pullback, liquidity and baseline 1:2 risk model validated"); }
         }
         if (!dataComplete) reasons.push("Required market data incomplete");
         if (!spreadConfirmed) reasons.push("Spread filter failed or unavailable");
         const quality=dataComplete?"complete":"partial";
+        const setupIdentityKey = setup && Array.isArray(k5) && k5.length >= 2
+          ? makeSetupKey({symbol,side:side as "LONG"|"SHORT",closed5mOpenTime:Number(k5[k5.length-2][0]),trendAlignment:alignment})
+          : null;
         const analysis={scan_id:run.id,symbol, timeframe_data:tf,orderbook_imbalance:book?.imbalance??null,orderbook_bid_usd:book?.bidUsd??null,orderbook_ask_usd:book?.askUsd??null,spread_bps:book?.spreadBps??null,open_interest_usd:oiNew,open_interest_change_pct:oiChange,taker_buy_sell_ratio:takerRatio,liquidation_buy_usd:null,liquidation_sell_usd:null,liquidation_source:"live_public_websocket_in_dashboard_only",data_quality:quality,trend_alignment:alignment,signal_side:side,signal_score:score,risk_reward:setup?.rr??null,entry_price:setup?.entry??null,stop_loss:setup?.stop??null,take_profit:setup?.target??null,reasons};
-        return {analysis,candidate:{scan_id:run.id,symbol,side,score,entry_price:setup?.entry??price,take_profit:setup?.target??null,stop_loss:setup?.stop??null,reasons,risk_reward:setup?.rr??null,confidence_label:score>=85?"HIGH":score>=70?"MEDIUM":"LOW",validation_status:side==="WATCH"?"WATCH_ONLY":"RISK_CHECKED_NOT_EXECUTED"}};
+        return {analysis,candidate:{scan_id:run.id,symbol,side,score,entry_price:setup?.entry??price,take_profit:setup?.target??null,stop_loss:setup?.stop??null,reasons,risk_reward:setup?.rr??null,confidence_label:score>=85?"HIGH":score>=70?"MEDIUM":"LOW",validation_status:side==="WATCH"?"WATCH_ONLY":"RISK_CHECKED_NOT_EXECUTED",setup_identity_key:setupIdentityKey,entry_spread_bps:book?.spreadBps??null}};
       }));
       for(const x of result){analyses.push(x.analysis);candidates.push(x.candidate);}
     }
