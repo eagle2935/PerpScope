@@ -1,7 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.0";
 import { riskSetup } from "./risk-model.ts";
-import { confirmDirection, makeSetupKey } from "./repair-model.ts";
+import { confirmDirection, makeSetupKey, calculateNetResult } from "./repair-model.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -143,7 +143,7 @@ async function updateOpenPaperTrades(supabase: any) {
   for (const [symbol, group] of bySymbol) {
     const earliest = Math.min(...group.map((t: any) => new Date(t.last_checked_at).getTime()));
     const startTime = Math.floor(earliest / 60000) * 60000 + 60000;
-    const candles = await optional(`/fapi/v1/klines?symbol=${symbol}&interval=1m&startTime=${startTime}&limit=1000`);
+    const [candles, fundingEvents] = await Promise.all([optional(`/fapi/v1/klines?symbol=${symbol}&interval=1m&startTime=${startTime}&limit=1000`), optional(`/fapi/v1/fundingRate?symbol=${symbol}&startTime=${earliest}&endTime=${now}&limit=1000`)]);
     if (!Array.isArray(candles) || !candles.length) continue;
     const closed = candles.filter((k: any[]) => Number(k[6]) < now);
     if (!closed.length) continue;
@@ -163,8 +163,8 @@ async function updateOpenPaperTrades(supabase: any) {
             exit_price: win ? trade.take_profit : trade.stop_loss,
             exit_at: new Date(closeTime).toISOString(),
             exit_reason: both ? "BOTH_HIT_SAME_CANDLE" : win ? "TAKE_PROFIT" : "STOP_LOSS",
-            realized_r: win ? Number(trade.risk_reward ?? 2) : -1,
-            simulated_pnl_usd: Number(((win ? Number(trade.risk_reward ?? 2) : -1) * Number(trade.simulated_risk_usd ?? 2)).toFixed(2)),
+            gross_realized_r: win ? Number(trade.risk_reward ?? 2) : -1,
+            gross_simulated_pnl_usd: Number(((win ? Number(trade.risk_reward ?? 2) : -1) * Number(trade.simulated_risk_usd ?? 2)).toFixed(2)),
             duration_seconds: Math.max(0, Math.floor((closeTime - new Date(trade.signal_created_at).getTime()) / 1000)),
             last_checked_at: new Date(closeTime).toISOString(), updated_at: new Date().toISOString(),
           };
@@ -172,7 +172,14 @@ async function updateOpenPaperTrades(supabase: any) {
         }
       }
       const lastCandle = relevant[relevant.length - 1];
-      const patch = outcome ?? { last_checked_at: new Date(Number(lastCandle[6])).toISOString(), updated_at: new Date().toISOString() };
+      let patch = outcome ?? { last_checked_at: new Date(Number(lastCandle[6])).toISOString(), updated_at: new Date().toISOString() };
+      if (outcome) {
+        const exitAt = new Date(outcome.exit_at).getTime();
+        const startAt = new Date(trade.signal_created_at).getTime();
+        const rates = Array.isArray(fundingEvents) ? fundingEvents.filter((e:any)=>Number(e.fundingTime)>=startAt&&Number(e.fundingTime)<=exitAt).map((e:any)=>Number(e.fundingRate)) : [];
+        const costs = calculateNetResult({ grossR: Number(outcome.gross_realized_r), riskUsd: Number(trade.simulated_risk_usd ?? 2), positionNotionalUsd: Number(trade.simulated_position_usd ?? 0), feeRatePerSide: Number(trade.fee_rate_per_side ?? 0.0005), slippageBpsPerSide: Math.max(1, Number(trade.entry_spread_bps ?? 2) / 2), fundingRates: rates, side: trade.side });
+        patch = { ...outcome, fees_paid_usd: Number(costs.feesUsd.toFixed(6)), slippage_cost_usd: Number(costs.slippageUsd.toFixed(6)), funding_paid_usd: Number(costs.fundingUsd.toFixed(6)), net_realized_r: Number(costs.netR.toFixed(6)), realized_r: Number(costs.netR.toFixed(6)), simulated_pnl_usd: Number(costs.netPnlUsd.toFixed(6)), net_simulated_pnl_usd: Number(costs.netPnlUsd.toFixed(6)) };
+      }
       const { error: updateError } = await supabase.from("paper_trades").update(patch).eq("id", trade.id).eq("status", "OPEN");
       if (updateError) { updateFailed++; console.warn("Paper-trade update deferred; it will be retried next scan", trade.id, updateError.message); continue; }
       checked++; if (outcome) completed++;
